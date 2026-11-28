@@ -1,0 +1,362 @@
+import {
+  Injectable,
+  InternalServerErrorException,
+  Logger,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { GoogleGenAI, Schema } from '@google/genai';
+import { LearningStrategy, Modality } from '@prisma/client';
+import { MSEP_KNOWLEDGE_BASE } from './knowledge/msep-knowledge.base';
+import {
+  EXTRACTED_UNIT_SCHEMA,
+  ExtractedCurricularUnit,
+  GENERATED_SA_SCHEMA,
+  GeneratedLearningSituation,
+  MSEP_AUDIT_SCHEMA,
+  MsepAuditReport,
+  STRATEGY_ROUTING_SCHEMA,
+  StrategyRoutingPlan,
+} from './schemas/learning-situation.schema';
+
+export interface GenerateSaPipelineInput {
+  courseName: string;
+  moduleName: string;
+  unitName: string;
+  unitTotalWorkloadHours: number;
+  generalObjective?: string | null;
+  basicCapabilities: string[];
+  technicalCapabilities: string[];
+  socioemotionalCapabilities: string[];
+  knowledgeItems: string[];
+  strategy: LearningStrategy;
+  workloadHours: number;
+  modality: Modality;
+  executionPeriod?: string;
+  classProfile?: string;
+  customInstructions?: string;
+}
+
+@Injectable()
+export class AiAgentsService {
+  private readonly logger = new Logger(AiAgentsService.name);
+  private readonly ai: GoogleGenAI | null;
+  private readonly modelChain: string[];
+
+  constructor(private config: ConfigService) {
+    const apiKey = this.config.get<string>('GEMINI_API_KEY');
+    const primaryModel =
+      this.config.get<string>('GEMINI_MODEL') || 'gemini-3.8-flash';
+    const fallbacksRaw =
+      this.config.get<string>('GEMINI_FALLBACK_MODELS') || '';
+
+    const fallbacks = fallbacksRaw
+      .split(',')
+      .map((m) => m.trim())
+      .filter((m) => m.length > 0 && m !== primaryModel);
+
+    this.modelChain = [primaryModel, ...fallbacks];
+    this.ai =
+      apiKey && apiKey !== 'SUA_CHAVE_AQUI'
+        ? new GoogleGenAI({ apiKey })
+        : null;
+  }
+
+  private getClient(): GoogleGenAI {
+    if (!this.ai) {
+      throw new InternalServerErrorException(
+        'GEMINI_API_KEY não configurada no arquivo .env do Backend.',
+      );
+    }
+    return this.ai;
+  }
+
+  private sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  private isTransientError(error: any): boolean {
+    const status = error?.status ?? error?.error?.code;
+    const msg = String(error?.message || '');
+    return (
+      status === 503 ||
+      status === 429 ||
+      msg.includes('503') ||
+      msg.includes('429') ||
+      msg.includes('UNAVAILABLE') ||
+      msg.includes('RESOURCE_EXHAUSTED') ||
+      msg.includes('high demand')
+    );
+  }
+
+  private isNotFoundError(error: any): boolean {
+    const status = error?.status ?? error?.error?.code;
+    const msg = String(error?.message || '');
+    return status === 404 || msg.includes('404') || msg.includes('NOT_FOUND');
+  }
+
+  /**
+   * Executa generateContent com retry exponencial (503/429) e fallback automático entre modelos.
+   */
+  private async callModelWithRetry<T>(params: {
+    agentLabel: string;
+    contents: string;
+    systemInstruction: string;
+    responseSchema: Schema;
+    temperature: number;
+  }): Promise<T> {
+    const client = this.getClient();
+    const maxRetriesPerModel = 2;
+    let lastError: any;
+
+    for (const model of this.modelChain) {
+      for (let attempt = 1; attempt <= maxRetriesPerModel; attempt++) {
+        try {
+          const response = await client.models.generateContent({
+            model,
+            contents: params.contents,
+            config: {
+              systemInstruction: params.systemInstruction,
+              responseMimeType: 'application/json',
+              responseSchema: params.responseSchema,
+              temperature: params.temperature,
+            },
+          });
+
+          if (!response.text) {
+            throw new Error(
+              `${params.agentLabel} não retornou conteúdo JSON válido.`,
+            );
+          }
+
+          return JSON.parse(response.text) as T;
+        } catch (error: any) {
+          lastError = error;
+
+          if (this.isNotFoundError(error)) {
+            this.logger.warn(
+              `[${params.agentLabel}] Modelo "${model}" indisponível (404). Tentando próximo fallback...`,
+            );
+            break;
+          }
+
+          if (this.isTransientError(error)) {
+            const waitMs = 2000 * attempt;
+            this.logger.warn(
+              `[${params.agentLabel}] Modelo "${model}" sobrecarregado (503/429) - tentativa ${attempt}/${maxRetriesPerModel}. Aguardando ${waitMs}ms...`,
+            );
+            await this.sleep(waitMs);
+            continue;
+          }
+
+          // Erro definitivo (ex: 400/403/JSON inválido): interrompe imediatamente
+          throw error;
+        }
+      }
+    }
+
+    throw new InternalServerErrorException(
+      `Todos os modelos configurados (${this.modelChain.join(', ')}) falharam ou estão em alta demanda. Último erro: ${lastError?.message || lastError}`,
+    );
+  }
+
+  // =========================================================
+  // AGENTE 1: EXTRATOR CURRICULAR
+  // =========================================================
+  async extractCurricularUnit(
+    rawPlanText: string,
+  ): Promise<ExtractedCurricularUnit> {
+    return this.callModelWithRetry<ExtractedCurricularUnit>({
+      agentLabel: 'Agente 1 - Extrator',
+      contents: `Analise o plano de aula / ementa abaixo e extraia os elementos curriculares oficiais da MSEP.\n\nTEXTO DO PLANO:\n${rawPlanText}`,
+      systemInstruction: `${MSEP_KNOWLEDGE_BASE}\n\nVocê é o Agente 1 (Extrator Curricular). Extraia fielmente Curso, Módulo, Unidade Curricular, Carga Horária total, Objetivo Geral, Capacidades Básicas, Capacidades Técnicas, Capacidades Socioemocionais e Conhecimentos. Se algum campo não estiver explícito no texto, infira tecnicamente mantendo rigor MSEP (Verbo no infinitivo + Objeto Direto + Contexto).`,
+      responseSchema: EXTRACTED_UNIT_SCHEMA,
+      temperature: 0.2,
+    });
+  }
+
+  // =========================================================
+  // AGENTE 2: ROTEADOR DE ESTRATÉGIAS E CARGA HORÁRIA
+  // =========================================================
+  async recommendStrategyPlan(
+    unit: Omit<
+      GenerateSaPipelineInput,
+      'strategy' | 'workloadHours' | 'modality'
+    >,
+  ): Promise<StrategyRoutingPlan> {
+    const prompt = `
+Com base na Unidade Curricular abaixo, proponha a distribuição ideal de Situações de Aprendizagem cuja soma de carga horária totalize exatamente ${unit.unitTotalWorkloadHours} horas.
+Regra obrigatória:
+- Use SITUACAO_PROBLEMA e ESTUDO_DE_CASO para blocos rápidos aplicáveis no decorrer das aulas (curto prazo).
+- Use PROJETO_INTEGRADOR e PESQUISA_APLICADA apenas quando houver carga horária robusta o suficiente (médio/longo prazo, entregas espaçadas).
+
+UNIDADE CURRICULAR:
+${JSON.stringify(unit, null, 2)}
+`;
+
+    return this.callModelWithRetry<StrategyRoutingPlan>({
+      agentLabel: 'Agente 2 - Roteador',
+      contents: prompt,
+      systemInstruction: `${MSEP_KNOWLEDGE_BASE}\n\nVocê é o Agente 2 (Roteador Pedagógico MSEP). Distribua as capacidades de forma lógica, progressiva e coerente com a carga horária.`,
+      responseSchema: STRATEGY_ROUTING_SCHEMA,
+      temperature: 0.3,
+    });
+  }
+
+  // =========================================================
+  // AGENTE 3: REDATOR PEDAGÓGICO E AVALIADOR
+  // =========================================================
+  async generateLearningSituation(
+    input: GenerateSaPipelineInput,
+    correctionFeedback?: string[],
+  ): Promise<GeneratedLearningSituation> {
+    const isLongHorizon =
+      input.strategy === LearningStrategy.PROJETO_INTEGRADOR ||
+      input.strategy === LearningStrategy.PESQUISA_APLICADA;
+
+    const preferredCriteriaMethod = isLongHorizon ? 'GRADUAL' : 'DICOTOMICO';
+
+    const correctionBlock =
+      correctionFeedback && correctionFeedback.length > 0
+        ? `\n\n=== CORREÇÕES OBRIGATÓRIAS SOLICITADAS PELO AUDITOR MSEP ===\n${correctionFeedback.map((c, i) => `${i + 1}. ${c}`).join('\n')}`
+        : '';
+
+    const prompt = `
+Elabore uma Situação de Aprendizagem (SA) completa e rigorosamente técnica para preencher o formulário oficial "Modelo de Situações de Aprendizagem".
+
+DADOS DA DEMANDA:
+- Curso: ${input.courseName}
+- Módulo: ${input.moduleName}
+- Unidade Curricular: ${input.unitName} (CH Total da UC: ${input.unitTotalWorkloadHours}h)
+- Objetivo Geral da UC: ${input.generalObjective || 'Conforme perfil profissional'}
+- Estratégia de Aprendizagem Desafiadora solicitada: ${input.strategy}
+- Carga Horária prevista para esta SA: ${input.workloadHours} horas
+- Modalidade: ${input.modality}
+- Período de realização: ${input.executionPeriod || 'A definir conforme calendário'}
+- Perfil da turma: ${input.classProfile || 'Turma padrão do nível do curso'}
+- Instruções adicionais do instrutor: ${input.customInstructions || 'Nenhuma'}
+
+CAPACIDADES E CONHECIMENTOS DISPONÍVEIS NA UC:
+- Capacidades Básicas: ${JSON.stringify(input.basicCapabilities)}
+- Capacidades Técnicas: ${JSON.stringify(input.technicalCapabilities)}
+- Capacidades Socioemocionais: ${JSON.stringify(input.socioemotionalCapabilities)}
+- Conhecimentos: ${JSON.stringify(input.knowledgeItems)}
+
+REGRAS ESPECÍFICAS DESTA GERAÇÃO:
+1. O campo "teachingStrategies" deve combinar estratégias da MSEP e incluir explicitamente intervenções mediadoras de Feuerstein (Intencionalidade/Reciprocidade, Transcendência e Mediação do Significado) com perguntas disparadoras.
+2. O campo "eadStrategies" deve detalhar mediação em AVA/fórum se a modalidade for HIBRIDA ou EAD; se for PRESENCIAL, indique "Não se aplica (oferta 100% presencial)" ou sugira apoio digital opcional.
+3. No campo "pedagogicalEnvironments", inclua nota objetiva de acessibilidade/adequação PcD.
+4. No "evaluationCriteriaMatrix", utilize método "${preferredCriteriaMethod}" (para método GRADUAL, preencha obrigatoriamente "rubrics" com level1 a level4 em TODOS os critérios), contemplando critérios de PROCESSO_EXECUCAO e PRODUTO, cuja soma de "weight" seja EXATAMENTE 10.0 e "totalScore" seja 10.
+5. No "lessonPlanConsolidation", a soma do campo "hours" de todas as etapas DEVE ser EXATAMENTE igual a ${input.workloadHours}.
+6. Para ${isLongHorizon ? 'estratégia de longo prazo (Projeto Integrador / Pesquisa Aplicada), estruture claramente etapas/marcos intermediários de entrega no Desafio e no Cronograma' : 'estratégia ágil de aula (Situação-Problema / Estudo de Caso), mantenha escopo executável no dia a dia dentro da carga horária prevista'}.
+7. Nunca entregue texto genérico: use parâmetros técnicos reais, normas (ABNT/NRs) e terminologia industrial da área.
+${correctionBlock}
+`;
+
+    return this.callModelWithRetry<GeneratedLearningSituation>({
+      agentLabel: 'Agente 3 - Redator',
+      contents: prompt,
+      systemInstruction: `${MSEP_KNOWLEDGE_BASE}\n\nVocê é o Agente 3 (Especialista em Design Educacional MSEP). Responda exclusivamente em português do Brasil seguindo rigorosamente o JSON Schema.`,
+      responseSchema: GENERATED_SA_SCHEMA,
+      temperature: 0.45,
+    });
+  }
+
+  // =========================================================
+  // AGENTE 4: AUDITOR MSEP
+  // =========================================================
+  async auditLearningSituation(
+    sa: GeneratedLearningSituation,
+    input: GenerateSaPipelineInput,
+  ): Promise<MsepAuditReport> {
+    const lessonHoursSum = sa.lessonPlanConsolidation.reduce(
+      (acc, item) => acc + (Number(item.hours) || 0),
+      0,
+    );
+    const criteriaWeightSum = Number(
+      sa.evaluationCriteriaMatrix.criteria
+        .reduce((acc, c) => acc + (Number(c.weight) || 0), 0)
+        .toFixed(2),
+    );
+
+    const prompt = `
+Audite a Situação de Aprendizagem gerada abaixo à luz da Metodologia SENAI de Educação Profissional (MSEP).
+
+VERIFICAÇÕES DETERMINÍSTICAS PRÉVIAS:
+- Carga Horária Solicitada: ${input.workloadHours}h | Soma no Plano de Aula: ${lessonHoursSum}h
+- Soma esperada dos critérios: 10.0 | Soma encontrada: ${criteriaWeightSum}
+- Estratégia solicitada: ${input.strategy}
+
+SA GERADA PARA AUDITORIA:
+${JSON.stringify(sa, null, 2)}
+
+VERIFIQUE:
+1. Coerência vertical: toda capacidade selecionada tem critério correspondente? O critério não excede a complexidade da capacidade?
+2. Atributos dos critérios: Mensuração, Objetividade, Granularidade e Transparência; presença de Processo de Execução e Produto.
+3. Adequação entre carga horária (${input.workloadHours}h) e estratégia (${input.strategy}) — se for PROJETO_INTEGRADOR ou PESQUISA_APLICADA com menos de 16h, registre alerta em "strategyHorizonAlert".
+4. Se a soma de horas (${lessonHoursSum} != ${input.workloadHours}) ou soma de pesos (${criteriaWeightSum} != 10) estiver divergente, marque "approved": false e instrua a correção exata.
+`;
+
+    const report = await this.callModelWithRetry<MsepAuditReport>({
+      agentLabel: 'Agente 4 - Auditor',
+      contents: prompt,
+      systemInstruction: `${MSEP_KNOWLEDGE_BASE}\n\nVocê é o Agente 4 (Auditor de Qualidade Pedagógica MSEP). Seja técnico, objetivo e criterioso.`,
+      responseSchema: MSEP_AUDIT_SCHEMA,
+      temperature: 0.1,
+    });
+
+    report.workloadMatches = lessonHoursSum === input.workloadHours;
+    report.criteriaSumMatches = Math.abs(criteriaWeightSum - 10) < 0.05;
+    if (!report.workloadMatches || !report.criteriaSumMatches) {
+      report.approved = false;
+    }
+    return report;
+  }
+
+  // =========================================================
+  // ORQUESTRADOR COMPLETO (AGENTE 3 -> AGENTE 4 -> AUTOCORREÇÃO)
+  // =========================================================
+  async runFullGenerationPipeline(input: GenerateSaPipelineInput): Promise<{
+    generated: GeneratedLearningSituation;
+    audit: MsepAuditReport;
+  }> {
+    this.logger.log(
+      `[1/4] Iniciando pipeline MSEP (cadeia: ${this.modelChain.join(' -> ')}): ${input.strategy} (${input.workloadHours}h) - UC: ${input.unitName}`,
+    );
+
+    try {
+      this.logger.log('[2/4] Chamando Agente 3 (Redator Pedagógico)...');
+      let generated = await this.generateLearningSituation(input);
+      this.logger.log(`[2/4] Agente 3 OK -> Título: "${generated.title}"`);
+
+      this.logger.log('[3/4] Chamando Agente 4 (Auditor MSEP)...');
+      let audit = await this.auditLearningSituation(generated, input);
+      this.logger.log(
+        `[3/4] Agente 4 OK -> Aprovado: ${audit.approved} | Nota: ${audit.score}`,
+      );
+
+      if (!audit.approved && audit.correctionInstructions.length > 0) {
+        this.logger.warn(
+          `[4/4] Auditor solicitou ${audit.correctionInstructions.length} ajustes. Executando autocorreção...`,
+        );
+        generated = await this.generateLearningSituation(
+          input,
+          audit.correctionInstructions,
+        );
+        audit = await this.auditLearningSituation(generated, input);
+        this.logger.log(
+          `[4/4] Pós-autocorreção -> Aprovado: ${audit.approved} | Nota: ${audit.score}`,
+        );
+      }
+
+      return { generated, audit };
+    } catch (error: any) {
+      this.logger.error(
+        `❌ Falha no pipeline MSEP: ${error?.message || error}`,
+        error?.stack,
+      );
+      throw new InternalServerErrorException(
+        error?.message || 'Erro ao executar pipeline de agentes MSEP.',
+      );
+    }
+  }
+}

@@ -1,0 +1,24 @@
+# Dependências e builds
+node_modules/
+dist/
+build/
+
+# Variáveis de ambiente e segredos (NUNCA subir)
+.env
+.env.*
+!.env.example
+
+# Logs e arquivos temporários
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
+# Artefatos gerados nos testes locais
+*.zip
+Teste_*.docx
+
+# IDEs
+.vscode/*
+!.vscode/extensions.json
+.idea/

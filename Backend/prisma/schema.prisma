@@ -1,0 +1,184 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ==========================================
+// ENUMS DO DOMÍNIO MSEP
+// ==========================================
+
+enum Role {
+  ADMIN
+  COORDENADOR
+  INSTRUTOR
+}
+
+enum Modality {
+  PRESENCIAL
+  HIBRIDA
+  EAD
+}
+
+enum LearningStrategy {
+  SITUACAO_PROBLEMA
+  ESTUDO_DE_CASO
+  PROJETO_INTEGRADOR
+  PESQUISA_APLICADA
+}
+
+enum SaStatus {
+  RASCUNHO
+  EM_VALIDACAO
+  AJUSTE_SOLICITADO
+  APROVADA
+}
+
+enum BatchStatus {
+  PENDENTE
+  PROCESSANDO
+  CONCLUIDO
+  CONCLUIDO_COM_ERROS
+  ERRO
+}
+
+// ==========================================
+// ENTIDADES PRINCIPAIS
+// ==========================================
+
+model User {
+  id           String   @id @default(uuid())
+  name         String
+  email        String   @unique
+  passwordHash String
+  role         Role     @default(INSTRUTOR)
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  createdUnits       CurricularUnit[]    @relation("UnitCreator")
+  learningSituations LearningSituation[] @relation("SaDocente")
+  validatedSas       LearningSituation[] @relation("SaValidator")
+  generationBatches  GenerationBatch[]
+
+  @@map("users")
+}
+
+model CurricularUnit {
+  id                         String   @id @default(uuid())
+  courseName                 String   // Ex: Técnico em Segurança do Trabalho
+  moduleName                 String   // Ex: Módulo Específico I
+  unitName                   String   // Nome da Unidade Curricular
+  totalWorkloadHours         Int      // Carga Horária total da UC
+  generalObjective           String?  @db.Text
+  basicCapabilities          Json     @default("[]") // string[]
+  technicalCapabilities      Json     @default("[]") // string[]
+  socioemotionalCapabilities Json     @default("[]") // string[]
+  knowledgeItems             Json     @default("[]") // Tópicos hierárquicos
+  rawPlanText                String?  @db.Text       // Texto bruto extraído de plano/ementa
+  createdById                String
+  createdAt                  DateTime @default(now())
+  updatedAt                  DateTime @updatedAt
+
+  createdBy          User                @relation("UnitCreator", fields: [createdById], references: [id])
+  learningSituations LearningSituation[]
+  batchItems         BatchItem[]
+
+  @@map("curricular_units")
+}
+
+model GenerationBatch {
+  id            String      @id @default(uuid())
+  title         String
+  status        BatchStatus @default(PENDENTE)
+  totalItems    Int         @default(0)
+  completedItems Int        @default(0)
+  failedItems   Int         @default(0)
+  createdById   String
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  createdBy User        @relation(fields: [createdById], references: [id])
+  items     BatchItem[]
+
+  @@map("generation_batches")
+}
+
+model BatchItem {
+  id                  String           @id @default(uuid())
+  batchId             String
+  unitId              String
+  requestedStrategy   LearningStrategy
+  requestedWorkload   Int              // CH prevista para esta SA
+  modality            Modality         @default(PRESENCIAL)
+  classProfile        String?          @db.Text
+  executionPeriod     String?
+  status              BatchStatus      @default(PENDENTE)
+  errorMessage        String?          @db.Text
+  learningSituationId String?          @unique
+  createdAt           DateTime         @default(now())
+  updatedAt           DateTime         @updatedAt
+
+  batch             GenerationBatch    @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  unit              CurricularUnit     @relation(fields: [unitId], references: [id])
+  learningSituation LearningSituation? @relation(fields: [learningSituationId], references: [id])
+
+  @@map("batch_items")
+}
+
+model LearningSituation {
+  id                        String           @id @default(uuid())
+  unitId                    String
+  docenteId                 String
+  validatedById             String?
+
+  // Cabeçalho do Modelo de Situação de Aprendizagem
+  title                     String
+  strategy                  LearningStrategy
+  workloadHours             Int              // CH prevista para SA
+  executionPeriod           String?
+  modality                  Modality         @default(PRESENCIAL)
+
+  // Descrição da Estratégia de Aprendizagem Desafiadora
+  contextualization         String           @db.Text
+  challenge                 String           @db.Text
+  expectedResults           String           @db.Text
+
+  // Fundamentos Técnicos ou Científicos selecionados para esta SA
+  basicCapabilities         Json             @default("[]")
+  technicalCapabilities     Json             @default("[]")
+  socioemotionalCapabilities Json            @default("[]")
+  knowledgeItems            Json             @default("[]")
+
+  // Estratégias de Ensino e Intervenções Mediadoras
+  teachingStrategies        String           @db.Text
+  eadStrategies             String?          @db.Text
+
+  // Recursos, Ambientes, Avaliação e Referências
+  didacticResources         String           @db.Text
+  pedagogicalEnvironments   String           @db.Text
+  evaluationInstruments     String           @db.Text
+  bibliographicReferences   String           @db.Text
+
+  // Blocos complementares MSEP (Rubricas/Escala de Cotejo e Plano de Aula)
+  evaluationCriteriaMatrix  Json             @default("{}")
+  lessonPlanConsolidation   Json             @default("[]")
+
+  // Fluxo de Validação Pedagógica
+  status                    SaStatus         @default(RASCUNHO)
+  coordinatorNotes          String?          @db.Text
+  msepAuditReport           Json?            // Resultado do Agente 4 (Auditor)
+
+  createdAt                 DateTime         @default(now())
+  updatedAt                 DateTime         @updatedAt
+
+  unit        CurricularUnit @relation(fields: [unitId], references: [id])
+  docente     User           @relation("SaDocente", fields: [docenteId], references: [id])
+  validatedBy User?          @relation("SaValidator", fields: [validatedById], references: [id])
+  batchItem   BatchItem?
+
+  @@map("learning_situations")
+}
