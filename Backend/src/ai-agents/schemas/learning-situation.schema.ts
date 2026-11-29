@@ -158,6 +158,7 @@ export interface GeneratedLearningSituation {
     resourcesAndEnvironments: string;
     criteriaAndInstruments: string;
   }>;
+  caseStudyDossier?: CaseStudyDossier | null;
 }
 
 export const GENERATED_SA_SCHEMA: Schema = {
@@ -264,6 +265,149 @@ export const GENERATED_SA_SCHEMA: Schema = {
     'evaluationCriteriaMatrix',
     'lessonPlanConsolidation',
   ],
+};
+
+// =======================================================
+// AGENTE 3B: ESPECIALISTA EM ESTUDO DE CASO (MSEP)
+// =======================================================
+export interface CaseStudyDossier {
+  studentBooklet: {
+    caseCode: string;
+    scenarioHeader: string;
+    narrative: string;
+    characters: Array<{
+      name: string;
+      role: string;
+      involvement: string;
+    }>;
+    chronology: Array<{
+      timeOrDate: string;
+      event: string;
+    }>;
+    technicalEvidence: Array<{
+      label: string;
+      category: string;
+      valueOrRecord: string;
+      observation: string;
+    }>;
+    guidingQuestions: string[];
+    studentDeliverableInstructions: string;
+  };
+  teachingNote: {
+    rootCauseAnalysis: string;
+    normativeAndTechnicalBasis: string[];
+    expectedAnswersByQuestion: Array<{
+      questionNumber: number;
+      expectedReasoning: string;
+    }>;
+    validDecisionAlternatives: string[];
+    commonStudentPitfalls: string[];
+    plenaryDebriefingScript: string;
+  };
+}
+
+export const CASE_STUDY_DOSSIER_SCHEMA: Schema = {
+  type: Type.OBJECT,
+  properties: {
+    studentBooklet: {
+      type: Type.OBJECT,
+      properties: {
+        caseCode: { type: Type.STRING },
+        scenarioHeader: { type: Type.STRING },
+        narrative: { type: Type.STRING },
+        characters: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              name: { type: Type.STRING },
+              role: { type: Type.STRING },
+              involvement: { type: Type.STRING },
+            },
+            required: ['name', 'role', 'involvement'],
+          },
+        },
+        chronology: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              timeOrDate: { type: Type.STRING },
+              event: { type: Type.STRING },
+            },
+            required: ['timeOrDate', 'event'],
+          },
+        },
+        technicalEvidence: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              label: { type: Type.STRING },
+              category: { type: Type.STRING },
+              valueOrRecord: { type: Type.STRING },
+              observation: { type: Type.STRING },
+            },
+            required: ['label', 'category', 'valueOrRecord', 'observation'],
+          },
+        },
+        guidingQuestions: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+        },
+        studentDeliverableInstructions: { type: Type.STRING },
+      },
+      required: [
+        'caseCode',
+        'scenarioHeader',
+        'narrative',
+        'characters',
+        'chronology',
+        'technicalEvidence',
+        'guidingQuestions',
+        'studentDeliverableInstructions',
+      ],
+    },
+    teachingNote: {
+      type: Type.OBJECT,
+      properties: {
+        rootCauseAnalysis: { type: Type.STRING },
+        normativeAndTechnicalBasis: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+        },
+        expectedAnswersByQuestion: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              questionNumber: { type: Type.INTEGER },
+              expectedReasoning: { type: Type.STRING },
+            },
+            required: ['questionNumber', 'expectedReasoning'],
+          },
+        },
+        validDecisionAlternatives: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+        },
+        commonStudentPitfalls: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+        },
+        plenaryDebriefingScript: { type: Type.STRING },
+      },
+      required: [
+        'rootCauseAnalysis',
+        'normativeAndTechnicalBasis',
+        'expectedAnswersByQuestion',
+        'validDecisionAlternatives',
+        'commonStudentPitfalls',
+        'plenaryDebriefingScript',
+      ],
+    },
+  },
+  required: ['studentBooklet', 'teachingNote'],
 };
 
 // =======================================================

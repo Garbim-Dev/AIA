@@ -20,6 +20,19 @@ export class DocxExportController {
     res.send(buffer);
   }
 
+  @Get('sa/:id/student-case')
+  async exportStudentCase(@Param('id') id: string, @Res() res: Response) {
+    const { buffer, filename } =
+      await this.service.generateStudentCaseDocxBuffer(id);
+    res.set({
+      'Content-Type':
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'Content-Disposition': `attachment; filename="${filename}"`,
+      'Content-Length': buffer.length,
+    });
+    res.send(buffer);
+  }
+
   @Get('batch/:batchId')
   async exportBatchZip(
     @Param('batchId') batchId: string,

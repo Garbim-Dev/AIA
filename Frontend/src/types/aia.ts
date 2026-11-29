@@ -104,6 +104,42 @@ export interface LessonPlanStage {
   criteriaAndInstruments: string;
 }
 
+export interface CaseStudyDossier {
+  studentBooklet: {
+    caseCode: string;
+    scenarioHeader: string;
+    narrative: string;
+    characters: Array<{
+      name: string;
+      role: string;
+      involvement: string;
+    }>;
+    chronology: Array<{
+      timeOrDate: string;
+      event: string;
+    }>;
+    technicalEvidence: Array<{
+      label: string;
+      category: string;
+      valueOrRecord: string;
+      observation: string;
+    }>;
+    guidingQuestions: string[];
+    studentDeliverableInstructions: string;
+  };
+  teachingNote: {
+    rootCauseAnalysis: string;
+    normativeAndTechnicalBasis: string[];
+    expectedAnswersByQuestion: Array<{
+      questionNumber: number;
+      expectedReasoning: string;
+    }>;
+    validDecisionAlternatives: string[];
+    commonStudentPitfalls: string[];
+    plenaryDebriefingScript: string;
+  };
+}
+
 export interface LearningSituation {
   id: string;
   unitId: string;
@@ -132,6 +168,7 @@ export interface LearningSituation {
     criteria: EvaluationCriterion[];
   };
   lessonPlanConsolidation?: LessonPlanStage[];
+  caseStudyDossier?: CaseStudyDossier | null;
   msepAuditReport?: MsepAuditReport | null;
   status: SaStatus;
   coordinatorNotes?: string | null;

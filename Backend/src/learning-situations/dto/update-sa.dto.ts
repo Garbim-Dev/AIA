@@ -90,4 +90,8 @@ export class UpdateSaDto {
   @IsOptional()
   @IsArray()
   lessonPlanConsolidation?: any[];
+
+  @IsOptional()
+  @IsObject()
+  caseStudyDossier?: Record<string, any>;
 }

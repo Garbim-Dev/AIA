@@ -1,7 +1,4 @@
-import {
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { Modality, Prisma, SaStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AiAgentsService } from '../ai-agents/ai-agents.service';
@@ -69,6 +66,9 @@ export class LearningSituationsService {
       executionPeriod: dto.executionPeriod,
       classProfile: dto.classProfile,
       customInstructions: dto.customInstructions,
+      caseScenarioContext: dto.caseScenarioContext,
+      evidenceType: dto.evidenceType,
+      dilemmaComplexity: dto.dilemmaComplexity,
     });
 
     return this.prisma.learningSituation.create({
@@ -99,6 +99,9 @@ export class LearningSituationsService {
           generated.evaluationCriteriaMatrix as unknown as Prisma.InputJsonValue,
         lessonPlanConsolidation:
           generated.lessonPlanConsolidation as unknown as Prisma.InputJsonValue,
+        caseStudyDossier: generated.caseStudyDossier
+          ? (generated.caseStudyDossier as unknown as Prisma.InputJsonValue)
+          : undefined,
         msepAuditReport: audit as unknown as Prisma.InputJsonValue,
         status: SaStatus.RASCUNHO,
       },
@@ -107,6 +110,48 @@ export class LearningSituationsService {
           select: { courseName: true, moduleName: true, unitName: true },
         },
         docente: { select: { id: true, name: true, email: true } },
+      },
+    });
+  }
+
+  async generateCaseStudyDossierForExisting(id: string) {
+    const sa = await this.prisma.learningSituation.findUnique({
+      where: { id },
+      include: { unit: true },
+    });
+
+    if (!sa) {
+      throw new NotFoundException('Situação de Aprendizagem não encontrada.');
+    }
+
+    const dossier = await this.aiAgents.generateCaseStudyDossier({
+      unit: {
+        courseName: sa.unit.courseName,
+        moduleName: sa.unit.moduleName,
+        unitName: sa.unit.unitName,
+        technicalCapabilities: sa.unit.technicalCapabilities,
+        basicCapabilities: sa.unit.basicCapabilities,
+        socioemotionalCapabilities: sa.unit.socioemotionalCapabilities,
+        knowledgeItems: sa.unit.knowledgeItems,
+      },
+      sa: {
+        title: sa.title,
+        workloadHours: sa.workloadHours,
+        contextualization: sa.contextualization,
+        challenge: sa.challenge,
+        expectedResults: sa.expectedResults,
+      },
+    });
+
+    return this.prisma.learningSituation.update({
+      where: { id },
+      data: {
+        caseStudyDossier: dossier as unknown as Prisma.InputJsonValue,
+      },
+      include: {
+        unit: true,
+        docente: { select: { id: true, name: true, email: true } },
+        validatedBy: { select: { id: true, name: true, email: true } },
       },
     });
   }
@@ -170,6 +215,9 @@ export class LearningSituationsService {
           | Prisma.InputJsonValue
           | undefined,
         lessonPlanConsolidation: dto.lessonPlanConsolidation as
+          | Prisma.InputJsonValue
+          | undefined,
+        caseStudyDossier: dto.caseStudyDossier as
           | Prisma.InputJsonValue
           | undefined,
       },

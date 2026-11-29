@@ -580,6 +580,64 @@ export class DocxExportService {
       rows: lessonRows,
     });
 
+    // -------------------------------------------------------------
+    // ANEXO 3 (OPCIONAL): NOTA DE ENSINO DO ESTUDO DE CASO (DOCENTE)
+    // -------------------------------------------------------------
+    const dossier: any = sa.caseStudyDossier;
+    const teachingNoteElements: Array<Paragraph | Table> = [];
+
+    if (dossier?.teachingNote) {
+      const note = dossier.teachingNote;
+      const expectedAnswersText = Array.isArray(note.expectedAnswersByQuestion)
+        ? note.expectedAnswersByQuestion
+            .map(
+              (a: any) =>
+                `Questão ${a.questionNumber}: ${a.expectedReasoning}`,
+            )
+            .join('\n\n')
+        : '-';
+
+      const teachingNoteTable = new Table({
+        width: { size: 100, type: WidthType.PERCENTAGE },
+        borders: this.getTableBorders(),
+        rows: [
+          this.createSectionBanner(
+            'ANEXO 3 — NOTA DE ENSINO DO ESTUDO DE CASO (USO EXCLUSIVO DO DOCENTE)',
+            5,
+          ),
+          this.createLabelValueRow(
+            'Análise de Causa Raiz',
+            this.createTextParagraphs(note.rootCauseAnalysis),
+          ),
+          this.createLabelValueRow(
+            'Base Técnica e Normativa',
+            this.createBulletParagraphs(note.normativeAndTechnicalBasis),
+          ),
+          this.createLabelValueRow(
+            'Respostas Esperadas por Questão',
+            this.createTextParagraphs(expectedAnswersText),
+          ),
+          this.createLabelValueRow(
+            'Alternativas Válidas de Decisão',
+            this.createBulletParagraphs(note.validDecisionAlternatives),
+          ),
+          this.createLabelValueRow(
+            'Erros Comuns das Equipes',
+            this.createBulletParagraphs(note.commonStudentPitfalls),
+          ),
+          this.createLabelValueRow(
+            'Roteiro de Fechamento em Plenária',
+            this.createTextParagraphs(note.plenaryDebriefingScript),
+          ),
+        ],
+      });
+
+      teachingNoteElements.push(
+        new Paragraph({ children: [new PageBreak()] }),
+        teachingNoteTable,
+      );
+    }
+
     const doc = new Document({
       sections: [
         {
@@ -594,6 +652,7 @@ export class DocxExportService {
             criteriaTable,
             new Paragraph({ spacing: { before: 240, after: 120 } }),
             lessonTable,
+            ...teachingNoteElements,
           ],
         },
       ],
@@ -648,5 +707,243 @@ export class DocxExportService {
 
     const filename = `Lote_${this.sanitizeFilename(batch.title)}.zip`;
     return { buffer: zipBuffer, filename };
+  }
+
+  async generateStudentCaseDocxBuffer(
+    saId: string,
+  ): Promise<{ buffer: Buffer; filename: string }> {
+    const sa = await this.prisma.learningSituation.findUnique({
+      where: { id: saId },
+      include: {
+        unit: true,
+        docente: { select: { name: true } },
+      },
+    });
+
+    if (!sa) {
+      throw new NotFoundException('Situação de Aprendizagem não encontrada.');
+    }
+
+    const dossier: any = sa.caseStudyDossier;
+    const booklet = dossier?.studentBooklet;
+
+    if (!booklet) {
+      throw new NotFoundException(
+        'Esta SA ainda não possui um Caderno do Aluno (Dossiê de Estudo de Caso) gerado.',
+      );
+    }
+
+    const headerTable = new Table({
+      width: { size: 100, type: WidthType.PERCENTAGE },
+      borders: this.getTableBorders(),
+      rows: [
+        this.createSectionBanner(
+          `ESTUDO DE CASO — CADERNO DO ALUNO (${booklet.caseCode || 'MSEP'})`,
+          5,
+        ),
+        this.createLabelValueRow(
+          'Curso / Unidade Curricular',
+          this.createTextParagraphs(
+            `${sa.unit.courseName} — ${sa.unit.unitName} (${sa.workloadHours}h)`,
+          ),
+        ),
+        this.createLabelValueRow(
+          'Título do Caso',
+          this.createTextParagraphs(sa.title, { bold: true }),
+        ),
+        this.createLabelValueRow(
+          'Cenário e Contexto',
+          this.createTextParagraphs(booklet.scenarioHeader),
+        ),
+        this.createLabelValueRow(
+          'Docente / Período',
+          this.createTextParagraphs(
+            `${sa.docente.name} • ${sa.executionPeriod || 'Conforme cronograma'}`,
+          ),
+        ),
+      ],
+    });
+
+    const characters: any[] = Array.isArray(booklet.characters)
+      ? booklet.characters
+      : [];
+    const charactersTable = new Table({
+      width: { size: 100, type: WidthType.PERCENTAGE },
+      borders: this.getTableBorders(),
+      rows: [
+        this.createSectionBanner('PERSONAGENS E ENVOLVIDOS', 3),
+        new TableRow({
+          children: ['Nome', 'Cargo / Função', 'Participação no Caso'].map(
+            (h) =>
+              new TableCell({
+                shading: { type: ShadingType.CLEAR, fill: 'E8F0F8' },
+                margins: { top: 60, bottom: 60, left: 80, right: 80 },
+                children: this.createTextParagraphs(h, {
+                  bold: true,
+                  color: '003366',
+                  size: 18,
+                }),
+              }),
+          ),
+        }),
+        ...characters.map(
+          (ch) =>
+            new TableRow({
+              children: [ch.name || '-', ch.role || '-', ch.involvement || '-'].map(
+                (val) =>
+                  new TableCell({
+                    margins: { top: 60, bottom: 60, left: 80, right: 80 },
+                    children: this.createTextParagraphs(val, { size: 18 }),
+                  }),
+              ),
+            }),
+        ),
+      ],
+    });
+
+    const chronology: any[] = Array.isArray(booklet.chronology)
+      ? booklet.chronology
+      : [];
+    const chronologyTable = new Table({
+      width: { size: 100, type: WidthType.PERCENTAGE },
+      borders: this.getTableBorders(),
+      rows: [
+        this.createSectionBanner('CRONOLOGIA DOS FATOS', 2),
+        new TableRow({
+          children: ['Data / Horário', 'Acontecimento Registrado'].map(
+            (h) =>
+              new TableCell({
+                shading: { type: ShadingType.CLEAR, fill: 'E8F0F8' },
+                margins: { top: 60, bottom: 60, left: 80, right: 80 },
+                children: this.createTextParagraphs(h, {
+                  bold: true,
+                  color: '003366',
+                  size: 18,
+                }),
+              }),
+          ),
+        }),
+        ...chronology.map(
+          (ev) =>
+            new TableRow({
+              children: [ev.timeOrDate || '-', ev.event || '-'].map(
+                (val, idx) =>
+                  new TableCell({
+                    width:
+                      idx === 0
+                        ? { size: 25, type: WidthType.PERCENTAGE }
+                        : { size: 75, type: WidthType.PERCENTAGE },
+                    margins: { top: 60, bottom: 60, left: 80, right: 80 },
+                    children: this.createTextParagraphs(val, {
+                      bold: idx === 0,
+                      size: 18,
+                    }),
+                  }),
+              ),
+            }),
+        ),
+      ],
+    });
+
+    const evidences: any[] = Array.isArray(booklet.technicalEvidence)
+      ? booklet.technicalEvidence
+      : [];
+    const evidenceTable = new Table({
+      width: { size: 100, type: WidthType.PERCENTAGE },
+      borders: this.getTableBorders(),
+      rows: [
+        this.createSectionBanner('DADOS E EVIDÊNCIAS TÉCNICAS', 4),
+        new TableRow({
+          children: [
+            'Evidência / Item',
+            'Categoria',
+            'Registro / Medição',
+            'Observação de Campo',
+          ].map(
+            (h) =>
+              new TableCell({
+                shading: { type: ShadingType.CLEAR, fill: 'E8F0F8' },
+                margins: { top: 60, bottom: 60, left: 70, right: 70 },
+                children: this.createTextParagraphs(h, {
+                  bold: true,
+                  color: '003366',
+                  size: 18,
+                }),
+              }),
+          ),
+        }),
+        ...evidences.map(
+          (ev) =>
+            new TableRow({
+              children: [
+                ev.label || '-',
+                ev.category || '-',
+                ev.valueOrRecord || '-',
+                ev.observation || '-',
+              ].map(
+                (val) =>
+                  new TableCell({
+                    margins: { top: 60, bottom: 60, left: 70, right: 70 },
+                    children: this.createTextParagraphs(val, { size: 18 }),
+                  }),
+              ),
+            }),
+        ),
+      ],
+    });
+
+    const questions: string[] = Array.isArray(booklet.guidingQuestions)
+      ? booklet.guidingQuestions
+      : [];
+
+    const doc = new Document({
+      sections: [
+        {
+          properties: {
+            page: {
+              margin: { top: 720, bottom: 720, left: 720, right: 720 },
+            },
+          },
+          children: [
+            headerTable,
+            new Paragraph({ spacing: { before: 220, after: 80 } }),
+            ...this.createTextParagraphs('1. RELATO DO CASO', {
+              bold: true,
+              color: '003366',
+              size: 24,
+            }),
+            ...this.createTextParagraphs(booklet.narrative),
+            new Paragraph({ spacing: { before: 200, after: 80 } }),
+            charactersTable,
+            new Paragraph({ spacing: { before: 200, after: 80 } }),
+            chronologyTable,
+            new Paragraph({ children: [new PageBreak()] }),
+            evidenceTable,
+            new Paragraph({ spacing: { before: 220, after: 80 } }),
+            ...this.createTextParagraphs('2. QUESTÕES NORTEADORAS PARA A EQUIPE', {
+              bold: true,
+              color: '003366',
+              size: 24,
+            }),
+            ...questions.flatMap((q, i) =>
+              this.createTextParagraphs(`${i + 1}. ${q}`),
+            ),
+            new Paragraph({ spacing: { before: 220, after: 80 } }),
+            ...this.createTextParagraphs('3. ENTREGAS ESPERADAS', {
+              bold: true,
+              color: '003366',
+              size: 24,
+            }),
+            ...this.createTextParagraphs(
+              booklet.studentDeliverableInstructions || sa.expectedResults,
+            ),
+          ],
+        },
+      ],
+    });
+
+    const buffer = await Packer.toBuffer(doc);
+    const filename = `Caderno_Aluno_${this.sanitizeFilename(sa.title)}.docx`;
+    return { buffer, filename };
   }
 }

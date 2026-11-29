@@ -45,7 +45,7 @@ export function LearningSituationsPage() {
   const [filterStatus, setFilterStatus] = useState<string>('');
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
 
-  // Modal Gerar SA (Agentes 3 + 4)
+  // Modal Gerar SA (Agentes 3 + 4 + 3B)
   const [showGenModal, setShowGenModal] = useState(false);
   const [unitId, setUnitId] = useState('');
   const [strategy, setStrategy] =
@@ -55,6 +55,9 @@ export function LearningSituationsPage() {
   const [executionPeriod, setExecutionPeriod] = useState('Semana 1');
   const [classProfile, setClassProfile] = useState('');
   const [customInstructions, setCustomInstructions] = useState('');
+  const [caseScenarioContext, setCaseScenarioContext] = useState('');
+  const [evidenceType, setEvidenceType] = useState('');
+  const [dilemmaComplexity, setDilemmaComplexity] = useState('INTERMEDIARIA');
   const [generating, setGenerating] = useState(false);
   const [genError, setGenError] = useState('');
 
@@ -111,6 +114,13 @@ export function LearningSituationsPage() {
           executionPeriod: executionPeriod.trim() || undefined,
           classProfile: classProfile.trim() || undefined,
           customInstructions: customInstructions.trim() || undefined,
+          ...(strategy === 'ESTUDO_DE_CASO'
+            ? {
+                caseScenarioContext: caseScenarioContext.trim() || undefined,
+                evidenceType: evidenceType.trim() || undefined,
+                dilemmaComplexity,
+              }
+            : {}),
         },
       );
       setShowGenModal(false);
@@ -315,7 +325,7 @@ export function LearningSituationsPage() {
         </div>
       )}
 
-      {/* Modal: Gerar SA com Agentes 3 + 4 */}
+      {/* Modal: Gerar SA com Agentes 3 + 4 (+ 3B para Estudo de Caso) */}
       {showGenModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl w-full max-w-2xl max-h-[92vh] overflow-y-auto shadow-2xl">
@@ -415,6 +425,59 @@ export function LearningSituationsPage() {
                 )}
               </div>
 
+              {/* Calibração exclusiva para Estudo de Caso (Agente 3B) */}
+              {strategy === 'ESTUDO_DE_CASO' && (
+                <div className="bg-indigo-50/70 border border-indigo-200 rounded-xl p-4 space-y-3">
+                  <p className="text-xs font-bold text-indigo-900 uppercase">
+                    Calibração do Estudo de Caso (Agente 3B — Dossiê + Nota de Ensino)
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Cenário Industrial (Opcional)
+                      </label>
+                      <input
+                        value={caseScenarioContext}
+                        onChange={(e) => setCaseScenarioContext(e.target.value)}
+                        placeholder="Ex: Oficina de manutenção pesada / Planta de beneficiamento"
+                        className="w-full px-3 py-2 border border-indigo-200 bg-white rounded-xl text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Complexidade do Dilema
+                      </label>
+                      <select
+                        value={dilemmaComplexity}
+                        onChange={(e) => setDilemmaComplexity(e.target.value)}
+                        className="w-full px-3 py-2 border border-indigo-200 bg-white rounded-xl text-xs"
+                      >
+                        <option value="BASICA">
+                          Básica (causa direta e evidente)
+                        </option>
+                        <option value="INTERMEDIARIA">
+                          Intermediária (múltiplas evidências)
+                        </option>
+                        <option value="AVANCADA">
+                          Avançada (dilema técnico-operacional)
+                        </option>
+                      </select>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Tipo de Evidências Técnicas Desejadas (Opcional)
+                    </label>
+                    <input
+                      value={evidenceType}
+                      onChange={(e) => setEvidenceType(e.target.value)}
+                      placeholder="Ex: Check-list pré-uso, leituras de pressão hidráulica, relato de turno e PT"
+                      className="w-full px-3 py-2 border border-indigo-200 bg-white rounded-xl text-xs"
+                    />
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -489,7 +552,9 @@ export function LearningSituationsPage() {
                     <Sparkles className="w-4 h-4" />
                   )}
                   {generating
-                    ? 'Redigindo e Auditando via MSEP...'
+                    ? strategy === 'ESTUDO_DE_CASO'
+                      ? 'Redigindo SA, Auditando e Gerando Dossiê...'
+                      : 'Redigindo e Auditando via MSEP...'
                     : 'Gerar e Auditar SA'}
                 </button>
               </div>

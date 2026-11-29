@@ -166,6 +166,7 @@ model LearningSituation {
   // Blocos complementares MSEP (Rubricas/Escala de Cotejo e Plano de Aula)
   evaluationCriteriaMatrix  Json             @default("{}")
   lessonPlanConsolidation   Json             @default("[]")
+  caseStudyDossier          Json?            // Caderno do Aluno + Nota de Ensino (quando ESTUDO_DE_CASO)
 
   // Fluxo de Validação Pedagógica
   status                    SaStatus         @default(RASCUNHO)

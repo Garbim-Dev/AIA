@@ -34,4 +34,16 @@ export class GenerateSaDto {
   @IsOptional()
   @IsString()
   customInstructions?: string;
+
+  @IsOptional()
+  @IsString()
+  caseScenarioContext?: string;
+
+  @IsOptional()
+  @IsString()
+  evidenceType?: string;
+
+  @IsOptional()
+  @IsString()
+  dilemmaComplexity?: string;
 }

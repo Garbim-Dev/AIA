@@ -3,12 +3,14 @@ import { Link, useParams } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowLeft,
+  BookOpen,
   CheckCircle2,
   Download,
   Loader2,
   Save,
   Send,
   ShieldCheck,
+  Sparkles,
   XCircle,
 } from 'lucide-react';
 import { api, downloadFileFromApi } from '../services/api';
@@ -16,12 +18,19 @@ import { useAuth } from '../contexts/AuthContext';
 import {
   STATUS_LABELS,
   STRATEGY_LABELS,
+  type CaseStudyDossier,
   type LearningSituation,
   type LearningStrategy,
   type Modality,
 } from '../types/aia';
 
-type TabKey = 'plano' | 'mediacao' | 'criterios' | 'aulas' | 'auditoria';
+type TabKey =
+  | 'plano'
+  | 'mediacao'
+  | 'criterios'
+  | 'aulas'
+  | 'dossie'
+  | 'auditoria';
 
 const splitLines = (text: string) =>
   text
@@ -40,6 +49,8 @@ export function LearningSituationDetailPage() {
   const [saving, setSaving] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const [downloadingStudentCase, setDownloadingStudentCase] = useState(false);
+  const [generatingDossier, setGeneratingDossier] = useState(false);
   const [feedbackMsg, setFeedbackMsg] = useState('');
 
   // Campos editáveis
@@ -62,6 +73,10 @@ export function LearningSituationDetailPage() {
   const [pedagogicalEnvironments, setPedagogicalEnvironments] = useState('');
   const [evaluationInstruments, setEvaluationInstruments] = useState('');
   const [bibliographicReferences, setBibliographicReferences] = useState('');
+
+  // Dossiê de Estudo de Caso (Caderno do Aluno + Nota de Ensino)
+  const [dossier, setDossier] = useState<CaseStudyDossier | null>(null);
+  const [dossierView, setDossierView] = useState<'aluno' | 'docente'>('aluno');
 
   // Parecer da Coordenação
   const [coordinatorNotes, setCoordinatorNotes] = useState('');
@@ -87,6 +102,7 @@ export function LearningSituationDetailPage() {
     setPedagogicalEnvironments(data.pedagogicalEnvironments || '');
     setEvaluationInstruments(data.evaluationInstruments || '');
     setBibliographicReferences(data.bibliographicReferences || '');
+    setDossier(data.caseStudyDossier ?? null);
     setCoordinatorNotes(data.coordinatorNotes || '');
   }
 
@@ -106,6 +122,32 @@ export function LearningSituationDetailPage() {
   useEffect(() => {
     void loadSa();
   }, [id]);
+
+  function updateBookletField<
+    K extends keyof CaseStudyDossier['studentBooklet'],
+  >(field: K, value: CaseStudyDossier['studentBooklet'][K]) {
+    setDossier((prev) =>
+      prev
+        ? {
+            ...prev,
+            studentBooklet: { ...prev.studentBooklet, [field]: value },
+          }
+        : prev,
+    );
+  }
+
+  function updateTeachingNoteField<
+    K extends keyof CaseStudyDossier['teachingNote'],
+  >(field: K, value: CaseStudyDossier['teachingNote'][K]) {
+    setDossier((prev) =>
+      prev
+        ? {
+            ...prev,
+            teachingNote: { ...prev.teachingNote, [field]: value },
+          }
+        : prev,
+    );
+  }
 
   async function handleSave() {
     if (!id) return;
@@ -131,6 +173,7 @@ export function LearningSituationDetailPage() {
         pedagogicalEnvironments,
         evaluationInstruments,
         bibliographicReferences,
+        ...(dossier ? { caseStudyDossier: dossier } : {}),
       });
       await loadSa();
       setFeedbackMsg('Alterações salvas no banco de dados.');
@@ -138,6 +181,29 @@ export function LearningSituationDetailPage() {
       alert(err?.response?.data?.message || 'Erro ao salvar alterações.');
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleGenerateDossier() {
+    if (!id) return;
+    setGeneratingDossier(true);
+    setFeedbackMsg('');
+    try {
+      const { data } = await api.post<LearningSituation>(
+        `/learning-situations/${id}/generate-case-dossier`,
+      );
+      hydrateForm(data);
+      setActiveTab('dossie');
+      setFeedbackMsg(
+        'Dossiê de Estudo de Caso (Caderno do Aluno + Nota de Ensino) gerado com sucesso.',
+      );
+    } catch (err: any) {
+      alert(
+        err?.response?.data?.message ||
+          'Erro ao gerar Dossiê de Estudo de Caso com o Agente 3B.',
+      );
+    } finally {
+      setGeneratingDossier(false);
     }
   }
 
@@ -189,6 +255,24 @@ export function LearningSituationDetailPage() {
     }
   }
 
+  async function handleDownloadStudentCase() {
+    if (!sa) return;
+    setDownloadingStudentCase(true);
+    try {
+      await downloadFileFromApi(
+        `/docx-export/sa/${sa.id}/student-case`,
+        `Caderno_Aluno_${sa.id.slice(0, 8)}.docx`,
+      );
+    } catch (err: any) {
+      alert(
+        err?.response?.data?.message ||
+          'Não foi possível baixar o Caderno do Aluno.',
+      );
+    } finally {
+      setDownloadingStudentCase(false);
+    }
+  }
+
   if (loading) {
     return (
       <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center text-slate-500">
@@ -214,6 +298,18 @@ export function LearningSituationDetailPage() {
     0,
   );
   const audit = sa.msepAuditReport;
+  const showCaseStudyTab = strategy === 'ESTUDO_DE_CASO' || Boolean(dossier);
+
+  const tabs: Array<[TabKey, string]> = [
+    ['plano', '1. Plano da SA'],
+    ['mediacao', '2. Mediação e Recursos'],
+    ['criterios', '3. Matriz de Critérios'],
+    ['aulas', '4. Plano de Aula'],
+    ...(showCaseStudyTab
+      ? ([['dossie', '5. Estudo de Caso (Dossiê)']] as Array<[TabKey, string]>)
+      : []),
+    ['auditoria', showCaseStudyTab ? '6. Auditoria MSEP' : '5. Auditoria MSEP'],
+  ];
 
   return (
     <div className="space-y-6">
@@ -279,13 +375,26 @@ export function LearningSituationDetailPage() {
             </button>
           )}
 
+          {dossier?.studentBooklet && (
+            <button
+              onClick={handleDownloadStudentCase}
+              disabled={downloadingStudentCase}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold transition-colors disabled:opacity-60 cursor-pointer"
+            >
+              <BookOpen className="w-4 h-4" />
+              {downloadingStudentCase
+                ? 'Gerando...'
+                : 'Caderno do Aluno (.docx)'}
+            </button>
+          )}
+
           <button
             onClick={handleDownloadDocx}
             disabled={downloading}
             className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors disabled:opacity-60 cursor-pointer"
           >
             <Download className="w-4 h-4" />
-            {downloading ? 'Gerando...' : 'Exportar .docx'}
+            {downloading ? 'Gerando...' : 'Plano Docente (.docx)'}
           </button>
         </div>
       </div>
@@ -343,15 +452,7 @@ export function LearningSituationDetailPage() {
 
       {/* Navegação por Abas */}
       <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-2">
-        {(
-          [
-            ['plano', '1. Plano da SA'],
-            ['mediacao', '2. Mediação e Recursos'],
-            ['criterios', '3. Matriz de Critérios'],
-            ['aulas', '4. Plano de Aula'],
-            ['auditoria', '5. Auditoria MSEP'],
-          ] as Array<[TabKey, string]>
-        ).map(([key, label]) => (
+        {tabs.map(([key, label]) => (
           <button
             key={key}
             onClick={() => setActiveTab(key)}
@@ -752,7 +853,406 @@ export function LearningSituationDetailPage() {
         </div>
       )}
 
-      {/* ABA 5: AUDITORIA MSEP */}
+      {/* ABA 5: DOSSIÊ DE ESTUDO DE CASO (CADERNO DO ALUNO + NOTA DE ENSINO) */}
+      {activeTab === 'dossie' && (
+        <div className="space-y-4">
+          {!dossier ? (
+            <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-4">
+              <div className="w-12 h-12 rounded-2xl bg-indigo-50 text-indigo-700 mx-auto flex items-center justify-center">
+                <BookOpen className="w-6 h-6" />
+              </div>
+              <div className="max-w-lg mx-auto">
+                <h3 className="text-lg font-bold text-slate-900">
+                  Dossiê de Estudo de Caso ainda não gerado
+                </h3>
+                <p className="text-sm text-slate-500 mt-1">
+                  Acione o Agente 3B para gerar automaticamente o{' '}
+                  <strong>Caderno do Aluno</strong> (narrativa, cronologia,
+                  evidências técnicas e questões norteadoras) e a{' '}
+                  <strong>Nota de Ensino</strong> exclusiva do docente.
+                </p>
+              </div>
+              <button
+                onClick={handleGenerateDossier}
+                disabled={generatingDossier}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold disabled:opacity-60 cursor-pointer"
+              >
+                {generatingDossier ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Sparkles className="w-4 h-4" />
+                )}
+                {generatingDossier
+                  ? 'Elaborando Dossiê com Agente 3B...'
+                  : 'Gerar Dossiê de Estudo de Caso (IA)'}
+              </button>
+            </div>
+          ) : (
+            <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+              <div className="px-6 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => setDossierView('aluno')}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer ${
+                      dossierView === 'aluno'
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    Caderno do Aluno ({dossier.studentBooklet.caseCode})
+                  </button>
+                  <button
+                    onClick={() => setDossierView('docente')}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer ${
+                      dossierView === 'docente'
+                        ? 'bg-amber-600 text-white'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    Nota de Ensino (Exclusivo Docente)
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={handleGenerateDossier}
+                    disabled={generatingDossier}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-semibold disabled:opacity-60 cursor-pointer"
+                  >
+                    {generatingDossier ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-3.5 h-3.5" />
+                    )}
+                    Regerar Dossiê (IA)
+                  </button>
+                  <button
+                    onClick={handleDownloadStudentCase}
+                    disabled={downloadingStudentCase}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold disabled:opacity-60 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Baixar Caderno do Aluno (.docx)
+                  </button>
+                </div>
+              </div>
+
+              {dossierView === 'aluno' ? (
+                <div className="p-6 space-y-6">
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Código do Caso
+                      </label>
+                      <input
+                        value={dossier.studentBooklet.caseCode}
+                        onChange={(e) =>
+                          updateBookletField('caseCode', e.target.value)
+                        }
+                        className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm"
+                      />
+                    </div>
+                    <div className="md:col-span-2">
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Cabeçalho / Cenário do Caso
+                      </label>
+                      <input
+                        value={dossier.studentBooklet.scenarioHeader}
+                        onChange={(e) =>
+                          updateBookletField('scenarioHeader', e.target.value)
+                        }
+                        className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Narrativa do Caso (Material entregue à turma — sem gabarito)
+                    </label>
+                    <textarea
+                      rows={8}
+                      value={dossier.studentBooklet.narrative}
+                      onChange={(e) =>
+                        updateBookletField('narrative', e.target.value)
+                      }
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm"
+                    />
+                  </div>
+
+                  {/* Personagens */}
+                  <div>
+                    <h4 className="text-xs font-bold uppercase text-slate-700 mb-2">
+                      Personagens e Papéis Técnicos
+                    </h4>
+                    <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-slate-50 text-slate-700 border-b border-slate-200">
+                          <tr>
+                            <th className="p-3">Nome</th>
+                            <th className="p-3">Cargo / Função</th>
+                            <th className="p-3">Participação no Caso</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {(dossier.studentBooklet.characters || []).map(
+                            (ch, i) => (
+                              <tr key={i}>
+                                <td className="p-3 font-semibold text-slate-900">
+                                  {ch.name}
+                                </td>
+                                <td className="p-3 text-slate-700">{ch.role}</td>
+                                <td className="p-3 text-slate-600">
+                                  {ch.involvement}
+                                </td>
+                              </tr>
+                            ),
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  {/* Cronologia */}
+                  <div>
+                    <h4 className="text-xs font-bold uppercase text-slate-700 mb-2">
+                      Cronologia dos Fatos
+                    </h4>
+                    <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-slate-50 text-slate-700 border-b border-slate-200">
+                          <tr>
+                            <th className="p-3 w-44">Data / Horário</th>
+                            <th className="p-3">Evento Registrado</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {(dossier.studentBooklet.chronology || []).map(
+                            (ev, i) => (
+                              <tr key={i}>
+                                <td className="p-3 font-bold text-[#004B87]">
+                                  {ev.timeOrDate}
+                                </td>
+                                <td className="p-3 text-slate-700">
+                                  {ev.event}
+                                </td>
+                              </tr>
+                            ),
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  {/* Evidências Técnicas */}
+                  <div>
+                    <h4 className="text-xs font-bold uppercase text-slate-700 mb-2">
+                      Dados e Evidências Técnicas
+                    </h4>
+                    <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-slate-50 text-slate-700 border-b border-slate-200">
+                          <tr>
+                            <th className="p-3">Evidência / Item</th>
+                            <th className="p-3">Categoria</th>
+                            <th className="p-3">Registro / Medição</th>
+                            <th className="p-3">Observação de Campo</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {(dossier.studentBooklet.technicalEvidence || []).map(
+                            (ev, i) => (
+                              <tr key={i} className="align-top">
+                                <td className="p-3 font-semibold text-slate-900">
+                                  {ev.label}
+                                </td>
+                                <td className="p-3">
+                                  <span className="px-2 py-0.5 rounded bg-blue-50 text-[#004B87] font-medium">
+                                    {ev.category}
+                                  </span>
+                                </td>
+                                <td className="p-3 font-mono text-slate-800">
+                                  {ev.valueOrRecord}
+                                </td>
+                                <td className="p-3 text-slate-600">
+                                  {ev.observation}
+                                </td>
+                              </tr>
+                            ),
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Questões Norteadoras (1 por linha)
+                    </label>
+                    <textarea
+                      rows={5}
+                      value={(
+                        dossier.studentBooklet.guidingQuestions || []
+                      ).join('\n')}
+                      onChange={(e) =>
+                        updateBookletField(
+                          'guidingQuestions',
+                          splitLines(e.target.value),
+                        )
+                      }
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Instruções de Entrega para as Equipes
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={
+                        dossier.studentBooklet.studentDeliverableInstructions
+                      }
+                      onChange={(e) =>
+                        updateBookletField(
+                          'studentDeliverableInstructions',
+                          e.target.value,
+                        )
+                      }
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm"
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div className="p-6 space-y-5">
+                  <div className="bg-amber-50 border border-amber-200 text-amber-900 text-xs px-4 py-3 rounded-xl">
+                    <strong>Uso exclusivo do docente:</strong> este conteúdo é
+                    incluído apenas no <em>Plano Docente (.docx)</em> como Anexo
+                    3 e nunca aparece no <em>Caderno do Aluno (.docx)</em>.
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Análise de Causa Raiz e Fatores Contribuintes
+                    </label>
+                    <textarea
+                      rows={5}
+                      value={dossier.teachingNote.rootCauseAnalysis}
+                      onChange={(e) =>
+                        updateTeachingNoteField(
+                          'rootCauseAnalysis',
+                          e.target.value,
+                        )
+                      }
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Base Técnica e Normativa (1 por linha)
+                    </label>
+                    <textarea
+                      rows={4}
+                      value={(
+                        dossier.teachingNote.normativeAndTechnicalBasis || []
+                      ).join('\n')}
+                      onChange={(e) =>
+                        updateTeachingNoteField(
+                          'normativeAndTechnicalBasis',
+                          splitLines(e.target.value),
+                        )
+                      }
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm"
+                    />
+                  </div>
+
+                  <div>
+                    <h4 className="text-xs font-bold uppercase text-slate-700 mb-2">
+                      Gabarito Comentado por Questão Norteadora
+                    </h4>
+                    <div className="space-y-2.5">
+                      {(
+                        dossier.teachingNote.expectedAnswersByQuestion || []
+                      ).map((ans) => (
+                        <div
+                          key={ans.questionNumber}
+                          className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-700"
+                        >
+                          <p className="font-bold text-[#004B87] text-xs mb-1">
+                            Questão {ans.questionNumber}
+                          </p>
+                          <p className="whitespace-pre-line">
+                            {ans.expectedReasoning}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Alternativas Válidas de Decisão (1 por linha)
+                      </label>
+                      <textarea
+                        rows={4}
+                        value={(
+                          dossier.teachingNote.validDecisionAlternatives || []
+                        ).join('\n')}
+                        onChange={(e) =>
+                          updateTeachingNoteField(
+                            'validDecisionAlternatives',
+                            splitLines(e.target.value),
+                          )
+                        }
+                        className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Erros Comuns das Equipes (1 por linha)
+                      </label>
+                      <textarea
+                        rows={4}
+                        value={(
+                          dossier.teachingNote.commonStudentPitfalls || []
+                        ).join('\n')}
+                        onChange={(e) =>
+                          updateTeachingNoteField(
+                            'commonStudentPitfalls',
+                            splitLines(e.target.value),
+                          )
+                        }
+                        className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Roteiro de Fechamento em Plenária (Debriefing — Feuerstein)
+                    </label>
+                    <textarea
+                      rows={5}
+                      value={dossier.teachingNote.plenaryDebriefingScript}
+                      onChange={(e) =>
+                        updateTeachingNoteField(
+                          'plenaryDebriefingScript',
+                          e.target.value,
+                        )
+                      }
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ABA AUDITORIA MSEP */}
       {activeTab === 'auditoria' && (
         <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-5">
           {!audit ? (

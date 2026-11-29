@@ -46,9 +46,8 @@ export class CurricularUnitsController {
     return this.service.update(id, dto);
   }
 
-  @Roles(Role.ADMIN, Role.COORDENADOR)
   @Delete(':id')
-  remove(@Param('id') id: string) {
-    return this.service.remove(id);
+  remove(@Param('id') id: string, @Query('force') force?: string) {
+    return this.service.remove(id, force === 'true');
   }
 }

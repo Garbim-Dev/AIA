@@ -8,6 +8,8 @@ import { GoogleGenAI, Schema } from '@google/genai';
 import { LearningStrategy, Modality } from '@prisma/client';
 import { MSEP_KNOWLEDGE_BASE } from './knowledge/msep-knowledge.base';
 import {
+  CASE_STUDY_DOSSIER_SCHEMA,
+  CaseStudyDossier,
   EXTRACTED_UNIT_SCHEMA,
   ExtractedCurricularUnit,
   GENERATED_SA_SCHEMA,
@@ -34,6 +36,9 @@ export interface GenerateSaPipelineInput {
   executionPeriod?: string;
   classProfile?: string;
   customInstructions?: string;
+  caseScenarioContext?: string;
+  evidenceType?: string;
+  dilemmaComplexity?: string;
 }
 
 @Injectable()
@@ -41,11 +46,12 @@ export class AiAgentsService {
   private readonly logger = new Logger(AiAgentsService.name);
   private readonly ai: GoogleGenAI | null;
   private readonly modelChain: string[];
+  private readonly modelCooldownUntil = new Map<string, number>();
 
   constructor(private config: ConfigService) {
     const apiKey = this.config.get<string>('GEMINI_API_KEY');
     const primaryModel =
-      this.config.get<string>('GEMINI_MODEL') || 'gemini-3.8-flash';
+      this.config.get<string>('GEMINI_MODEL') || 'gemini-2.5-flash';
     const fallbacksRaw =
       this.config.get<string>('GEMINI_FALLBACK_MODELS') || '';
 
@@ -84,7 +90,8 @@ export class AiAgentsService {
       msg.includes('429') ||
       msg.includes('UNAVAILABLE') ||
       msg.includes('RESOURCE_EXHAUSTED') ||
-      msg.includes('high demand')
+      msg.includes('high demand') ||
+      msg.includes('TIMEOUT')
     );
   }
 
@@ -94,8 +101,29 @@ export class AiAgentsService {
     return status === 404 || msg.includes('404') || msg.includes('NOT_FOUND');
   }
 
+  private withTimeout<T>(
+    promise: Promise<T>,
+    ms: number,
+    model: string,
+  ): Promise<T> {
+    let timer: NodeJS.Timeout;
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () =>
+          reject(
+            new Error(`TIMEOUT: modelo "${model}" não respondeu em ${ms / 1000}s`),
+          ),
+        ms,
+      );
+    });
+    return Promise.race([promise, timeoutPromise]).finally(() =>
+      clearTimeout(timer),
+    );
+  }
+
   /**
-   * Executa generateContent com retry exponencial (503/429) e fallback automático entre modelos.
+   * Executa generateContent com timeout de 60s, cooldown automático de 3min
+   * para modelos sobrecarregados e troca imediata para o próximo fallback.
    */
   private async callModelWithRetry<T>(params: {
     agentLabel: string;
@@ -105,13 +133,25 @@ export class AiAgentsService {
     temperature: number;
   }): Promise<T> {
     const client = this.getClient();
-    const maxRetriesPerModel = 2;
+    const now = Date.now();
     let lastError: any;
 
-    for (const model of this.modelChain) {
-      for (let attempt = 1; attempt <= maxRetriesPerModel; attempt++) {
-        try {
-          const response = await client.models.generateContent({
+    const healthyModels = this.modelChain.filter(
+      (m) => (this.modelCooldownUntil.get(m) ?? 0) <= now,
+    );
+    const orderedModels =
+      healthyModels.length > 0
+        ? [
+            ...healthyModels,
+            ...this.modelChain.filter((m) => !healthyModels.includes(m)),
+          ]
+        : this.modelChain;
+
+    for (const model of orderedModels) {
+      const startedAt = Date.now();
+      try {
+        const response = await this.withTimeout(
+          client.models.generateContent({
             model,
             contents: params.contents,
             config: {
@@ -120,37 +160,43 @@ export class AiAgentsService {
               responseSchema: params.responseSchema,
               temperature: params.temperature,
             },
-          });
+          }),
+          60000,
+          model,
+        );
 
-          if (!response.text) {
-            throw new Error(
-              `${params.agentLabel} não retornou conteúdo JSON válido.`,
-            );
-          }
-
-          return JSON.parse(response.text) as T;
-        } catch (error: any) {
-          lastError = error;
-
-          if (this.isNotFoundError(error)) {
-            this.logger.warn(
-              `[${params.agentLabel}] Modelo "${model}" indisponível (404). Tentando próximo fallback...`,
-            );
-            break;
-          }
-
-          if (this.isTransientError(error)) {
-            const waitMs = 2000 * attempt;
-            this.logger.warn(
-              `[${params.agentLabel}] Modelo "${model}" sobrecarregado (503/429) - tentativa ${attempt}/${maxRetriesPerModel}. Aguardando ${waitMs}ms...`,
-            );
-            await this.sleep(waitMs);
-            continue;
-          }
-
-          // Erro definitivo (ex: 400/403/JSON inválido): interrompe imediatamente
-          throw error;
+        if (!response.text) {
+          throw new Error(
+            `${params.agentLabel} não retornou conteúdo JSON válido.`,
+          );
         }
+
+        const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1);
+        this.logger.log(
+          `[${params.agentLabel}] OK via "${model}" em ${elapsed}s`,
+        );
+        return JSON.parse(response.text) as T;
+      } catch (error: any) {
+        lastError = error;
+
+        if (this.isNotFoundError(error)) {
+          this.logger.warn(
+            `[${params.agentLabel}] Modelo "${model}" indisponível (404). Pulando...`,
+          );
+          this.modelCooldownUntil.set(model, Date.now() + 60 * 60 * 1000);
+          continue;
+        }
+
+        if (this.isTransientError(error)) {
+          this.logger.warn(
+            `[${params.agentLabel}] Modelo "${model}" sobrecarregado ou lento (${error?.message?.slice(0, 80)}). Cooldown de 3min e trocando de modelo...`,
+          );
+          this.modelCooldownUntil.set(model, Date.now() + 3 * 60 * 1000);
+          await this.sleep(1000);
+          continue;
+        }
+
+        throw error;
       }
     }
 
@@ -215,6 +261,15 @@ ${JSON.stringify(unit, null, 2)}
 
     const preferredCriteriaMethod = isLongHorizon ? 'GRADUAL' : 'DICOTOMICO';
 
+    const caseStudyBlock =
+      input.strategy === LearningStrategy.ESTUDO_DE_CASO
+        ? `\nCALIBRAÇÃO ESPECÍFICA DE ESTUDO DE CASO:
+- Cenário industrial desejado: ${input.caseScenarioContext || 'Ambiente industrial realista coerente com a UC'}
+- Tipo de evidências técnicas: ${input.evidenceType || 'Registros operacionais, medições, check-lists e relatórios de turno'}
+- Complexidade do dilema: ${input.dilemmaComplexity || 'INTERMEDIARIA'}
+- Regra MSEP de Estudo de Caso: apresente um caso investigativo baseado em fatos e evidências verificáveis (sem entregar o diagnóstico pronto na contextualização), exigindo análise de causa raiz, correlação normativa e tomada de decisão técnica.`
+        : '';
+
     const correctionBlock =
       correctionFeedback && correctionFeedback.length > 0
         ? `\n\n=== CORREÇÕES OBRIGATÓRIAS SOLICITADAS PELO AUDITOR MSEP ===\n${correctionFeedback.map((c, i) => `${i + 1}. ${c}`).join('\n')}`
@@ -234,6 +289,7 @@ DADOS DA DEMANDA:
 - Período de realização: ${input.executionPeriod || 'A definir conforme calendário'}
 - Perfil da turma: ${input.classProfile || 'Turma padrão do nível do curso'}
 - Instruções adicionais do instrutor: ${input.customInstructions || 'Nenhuma'}
+${caseStudyBlock}
 
 CAPACIDADES E CONHECIMENTOS DISPONÍVEIS NA UC:
 - Capacidades Básicas: ${JSON.stringify(input.basicCapabilities)}
@@ -257,6 +313,79 @@ ${correctionBlock}
       contents: prompt,
       systemInstruction: `${MSEP_KNOWLEDGE_BASE}\n\nVocê é o Agente 3 (Especialista em Design Educacional MSEP). Responda exclusivamente em português do Brasil seguindo rigorosamente o JSON Schema.`,
       responseSchema: GENERATED_SA_SCHEMA,
+      temperature: 0.45,
+    });
+  }
+
+  // =========================================================
+  // AGENTE 3B: ESPECIALISTA EM ESTUDO DE CASO (DOSSIÊ + NOTA DE ENSINO)
+  // =========================================================
+  async generateCaseStudyDossier(params: {
+    unit: {
+      courseName: string;
+      moduleName: string;
+      unitName: string;
+      technicalCapabilities: unknown;
+      basicCapabilities: unknown;
+      socioemotionalCapabilities: unknown;
+      knowledgeItems: unknown;
+    };
+    sa: {
+      title: string;
+      workloadHours: number;
+      contextualization: string;
+      challenge: string;
+      expectedResults: string;
+    };
+    caseScenarioContext?: string;
+    evidenceType?: string;
+    dilemmaComplexity?: string;
+    customInstructions?: string;
+  }): Promise<CaseStudyDossier> {
+    const systemInstruction = `
+Você é o Agente 3B — Especialista em Elaboração de Estudos de Caso na Metodologia SENAI de Educação Profissional (MSEP).
+Sua missão é produzir um Dossiê de Estudo de Caso dividido em duas partes rigorosamente separadas:
+1. "studentBooklet" (Caderno do Aluno):
+   - Narrativa realista, detalhada e verossímil do setor produtivo, apresentando fatos, decisões tomadas e sintomas observados SEM ENTREGAR o diagnóstico nem a resposta correta.
+   - Personagens com nomes, cargos e participação concreta.
+   - Cronologia objetiva dos eventos (datas/horários e acontecimentos).
+   - "technicalEvidence": de 5 a 8 registros verificáveis (leituras de instrumentos, trechos de check-list, parâmetros de processo, indicadores, registros de manutenção ou relatos de inspeção) contendo pistas técnicas e desvios sutis para o aluno investigar.
+   - "guidingQuestions": de 4 a 6 questões norteadoras em ordem crescente de complexidade cognitiva (diagnóstico -> correlação normativa/técnica -> tomada de decisão -> prevenção/transferência).
+   - "studentDeliverableInstructions": instruções claras do produto que a equipe deve entregar.
+2. "teachingNote" (Nota de Ensino — exclusiva do Instrutor):
+   - Análise completa de causa raiz e fatores contribuintes.
+   - Embasamento normativo e técnico (NRs, ABNT, boas práticas industriais).
+   - Resposta técnica esperada para CADA questão norteadora (mesma numeração).
+   - Alternativas válidas de decisão técnica e seus prós/contras.
+   - Erros comuns de análise que os alunos costumam cometer.
+   - Roteiro estruturado de fechamento e mediação em plenária (debriefing baseado em Feuerstein).
+
+Escreva em português técnico formal do Brasil, alinhado à indústria real.`.trim();
+
+    const contents = JSON.stringify(
+      {
+        unidadeCurricular: params.unit,
+        situacaoAprendizagemBase: params.sa,
+        calibracaoEstudoDeCaso: {
+          cenarioDesejado:
+            params.caseScenarioContext ||
+            'Ambiente industrial realista coerente com a UC',
+          tipoDeEvidencias:
+            params.evidenceType ||
+            'Registros operacionais, medições, check-lists e relatórios de turno',
+          complexidadeDoDilema: params.dilemmaComplexity || 'INTERMEDIARIA',
+          instrucoesAdicionais: params.customInstructions || '',
+        },
+      },
+      null,
+      2,
+    );
+
+    return this.callModelWithRetry<CaseStudyDossier>({
+      agentLabel: 'Agente 3B - Estudo de Caso',
+      contents,
+      systemInstruction,
+      responseSchema: CASE_STUDY_DOSSIER_SCHEMA,
       temperature: 0.45,
     });
   }
@@ -313,7 +442,7 @@ VERIFIQUE:
   }
 
   // =========================================================
-  // ORQUESTRADOR COMPLETO (AGENTE 3 -> AGENTE 4 -> AUTOCORREÇÃO)
+  // ORQUESTRADOR COMPLETO (AGENTE 3 -> AGENTE 4 -> AUTOCORREÇÃO -> AGENTE 3B)
   // =========================================================
   async runFullGenerationPipeline(input: GenerateSaPipelineInput): Promise<{
     generated: GeneratedLearningSituation;
@@ -345,6 +474,37 @@ VERIFIQUE:
         audit = await this.auditLearningSituation(generated, input);
         this.logger.log(
           `[4/4] Pós-autocorreção -> Aprovado: ${audit.approved} | Nota: ${audit.score}`,
+        );
+      }
+
+      if (input.strategy === LearningStrategy.ESTUDO_DE_CASO) {
+        this.logger.log(
+          '[3B] Chamando Agente 3B (Dossiê de Estudo de Caso + Nota de Ensino)...',
+        );
+        generated.caseStudyDossier = await this.generateCaseStudyDossier({
+          unit: {
+            courseName: input.courseName,
+            moduleName: input.moduleName,
+            unitName: input.unitName,
+            technicalCapabilities: input.technicalCapabilities,
+            basicCapabilities: input.basicCapabilities,
+            socioemotionalCapabilities: input.socioemotionalCapabilities,
+            knowledgeItems: input.knowledgeItems,
+          },
+          sa: {
+            title: generated.title,
+            workloadHours: input.workloadHours,
+            contextualization: generated.contextualization,
+            challenge: generated.challenge,
+            expectedResults: generated.expectedResults,
+          },
+          caseScenarioContext: input.caseScenarioContext,
+          evidenceType: input.evidenceType,
+          dilemmaComplexity: input.dilemmaComplexity,
+          customInstructions: input.customInstructions,
+        });
+        this.logger.log(
+          `[3B] Dossiê gerado -> Código: ${generated.caseStudyDossier.studentBooklet.caseCode}`,
         );
       }
 

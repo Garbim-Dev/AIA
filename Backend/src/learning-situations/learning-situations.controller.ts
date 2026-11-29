@@ -82,4 +82,9 @@ export class LearningSituationsController {
   remove(@Param('id') id: string) {
     return this.service.remove(id);
   }
+
+  @Post(':id/generate-case-dossier')
+  generateCaseDossier(@Param('id') id: string) {
+    return this.service.generateCaseStudyDossierForExisting(id);
+  }
 }

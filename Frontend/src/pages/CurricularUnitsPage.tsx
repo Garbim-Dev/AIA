@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import {
   Clock,
   Loader2,
+  Pencil,
   Plus,
   Sparkles,
   Trash2,
@@ -28,8 +29,9 @@ export function CurricularUnitsPage() {
   const [units, setUnits] = useState<CurricularUnit[]>([]);
   const [loading, setLoading] = useState(true);
 
-  // Modal de Cadastro + Extrator IA (Agente 1)
-  const [showCreateModal, setShowCreateModal] = useState(false);
+  // Modal de Cadastro / Edição + Extrator IA (Agente 1)
+  const [showUnitModal, setShowUnitModal] = useState(false);
+  const [editingUnit, setEditingUnit] = useState<CurricularUnit | null>(null);
   const [rawPlanText, setRawPlanText] = useState('');
   const [extracting, setExtracting] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -68,6 +70,7 @@ export function CurricularUnitsPage() {
   }, []);
 
   function resetForm() {
+    setEditingUnit(null);
     setRawPlanText('');
     setCourseName('');
     setModuleName('');
@@ -79,6 +82,32 @@ export function CurricularUnitsPage() {
     setSocioCaps('');
     setKnowledge('');
     setFormError('');
+  }
+
+  function openCreateModal() {
+    resetForm();
+    setShowUnitModal(true);
+  }
+
+  function openEditModal(unit: CurricularUnit) {
+    setEditingUnit(unit);
+    setRawPlanText('');
+    setCourseName(unit.courseName || '');
+    setModuleName(unit.moduleName || '');
+    setUnitName(unit.unitName || '');
+    setTotalWorkloadHours(unit.totalWorkloadHours || 40);
+    setGeneralObjective(unit.generalObjective || '');
+    setBasicCaps((unit.basicCapabilities || []).join('\n'));
+    setTechCaps((unit.technicalCapabilities || []).join('\n'));
+    setSocioCaps((unit.socioemotionalCapabilities || []).join('\n'));
+    setKnowledge((unit.knowledgeItems || []).join('\n'));
+    setFormError('');
+    setShowUnitModal(true);
+  }
+
+  function closeUnitModal() {
+    setShowUnitModal(false);
+    resetForm();
   }
 
   async function handleExtractWithAI() {
@@ -116,24 +145,33 @@ export function CurricularUnitsPage() {
     e.preventDefault();
     setFormError('');
     setSaving(true);
+
+    const payload = {
+      courseName,
+      moduleName,
+      unitName,
+      totalWorkloadHours: Number(totalWorkloadHours),
+      generalObjective,
+      basicCapabilities: splitLines(basicCaps),
+      technicalCapabilities: splitLines(techCaps),
+      socioemotionalCapabilities: splitLines(socioCaps),
+      knowledgeItems: splitLines(knowledge),
+    };
+
     try {
-      await api.post('/curricular-units', {
-        courseName,
-        moduleName,
-        unitName,
-        totalWorkloadHours: Number(totalWorkloadHours),
-        generalObjective,
-        basicCapabilities: splitLines(basicCaps),
-        technicalCapabilities: splitLines(techCaps),
-        socioemotionalCapabilities: splitLines(socioCaps),
-        knowledgeItems: splitLines(knowledge),
-      });
-      setShowCreateModal(false);
-      resetForm();
+      if (editingUnit) {
+        await api.patch(`/curricular-units/${editingUnit.id}`, payload);
+      } else {
+        await api.post('/curricular-units', payload);
+      }
+      closeUnitModal();
       await loadUnits();
     } catch (err: any) {
       setFormError(
-        err?.response?.data?.message || 'Erro ao salvar Unidade Curricular.',
+        err?.response?.data?.message ||
+          (editingUnit
+            ? 'Erro ao atualizar Unidade Curricular.'
+            : 'Erro ao salvar Unidade Curricular.'),
       );
     } finally {
       setSaving(false);
@@ -142,10 +180,37 @@ export function CurricularUnitsPage() {
 
   async function handleDeleteUnit(id: string) {
     if (!window.confirm('Excluir esta Unidade Curricular?')) return;
-    await api.delete(`/curricular-units/${id}`);
-    await loadUnits();
-  }
 
+    try {
+      await api.delete(`/curricular-units/${id}`);
+      await loadUnits();
+    } catch (err: any) {
+      const status = err?.response?.status;
+      const message =
+        err?.response?.data?.message ||
+        'Não foi possível excluir esta Unidade Curricular.';
+
+      if (status === 409) {
+        const confirmForce = window.confirm(
+          `${message}\n\nDeseja excluir esta Unidade Curricular junto com todas as SAs e itens de lote vinculados a ela?`,
+        );
+        if (confirmForce) {
+          try {
+            await api.delete(`/curricular-units/${id}?force=true`);
+            await loadUnits();
+          } catch (forceErr: any) {
+            alert(
+              forceErr?.response?.data?.message ||
+                'Erro ao forçar a exclusão da Unidade Curricular.',
+            );
+          }
+        }
+        return;
+      }
+
+      alert(message);
+    }
+  }
   async function handleOpenRouter(unit: CurricularUnit) {
     setRoutingUnit(unit);
     setRoutingPlan(null);
@@ -195,14 +260,11 @@ export function CurricularUnitsPage() {
             Unidades Curriculares
           </h2>
           <p className="text-sm text-slate-500">
-            Cadastre ementas manualmente ou extraia capacidades automaticamente com o Agente 1.
+            Cadastre, edite ou extraia capacidades automaticamente com o Agente 1.
           </p>
         </div>
         <button
-          onClick={() => {
-            resetForm();
-            setShowCreateModal(true);
-          }}
+          onClick={openCreateModal}
           className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#004B87] hover:bg-[#003366] text-white text-sm font-medium transition-colors cursor-pointer"
         >
           <Plus className="w-4 h-4" />
@@ -272,29 +334,40 @@ export function CurricularUnitsPage() {
                   <Sparkles className="w-3.5 h-3.5" />
                   Planejar Lote com IA (Agente 2)
                 </button>
-                <button
-                  onClick={() => handleDeleteUnit(unit.id)}
-                  className="p-2 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
-                  title="Excluir UC"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
+                <div className="flex items-center gap-1">
+                  <button
+                    onClick={() => openEditModal(unit)}
+                    className="p-2 rounded-lg text-slate-400 hover:text-[#004B87] hover:bg-blue-50 transition-colors cursor-pointer"
+                    title="Editar UC"
+                  >
+                    <Pencil className="w-4 h-4" />
+                  </button>
+                  <button
+                    onClick={() => handleDeleteUnit(unit.id)}
+                    className="p-2 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
+                    title="Excluir UC"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
             </div>
           ))}
         </div>
       )}
 
-      {/* Modal: Nova Unidade Curricular + Agente 1 */}
-      {showCreateModal && (
+      {/* Modal: Cadastrar ou Editar Unidade Curricular */}
+      {showUnitModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl w-full max-w-3xl max-h-[92vh] overflow-y-auto shadow-2xl">
             <div className="sticky top-0 bg-white px-6 py-4 border-b border-slate-200 flex items-center justify-between">
               <h3 className="text-lg font-bold text-slate-900">
-                Cadastrar Unidade Curricular
+                {editingUnit
+                  ? 'Editar Unidade Curricular'
+                  : 'Cadastrar Unidade Curricular'}
               </h3>
               <button
-                onClick={() => setShowCreateModal(false)}
+                onClick={closeUnitModal}
                 className="p-1.5 rounded-lg hover:bg-slate-100 cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -302,37 +375,39 @@ export function CurricularUnitsPage() {
             </div>
 
             <div className="p-6 space-y-6">
-              {/* Bloco Agente 1 */}
-              <div className="bg-blue-50/70 border border-blue-200 rounded-xl p-4 space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-[#004B87] font-semibold text-sm">
-                    <Wand2 className="w-4 h-4" />
-                    Agente 1 — Extrator Curricular MSEP (Opcional)
+              {/* Bloco Agente 1 (exibido apenas na criação para evitar sobrescrita acidental) */}
+              {!editingUnit && (
+                <div className="bg-blue-50/70 border border-blue-200 rounded-xl p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-[#004B87] font-semibold text-sm">
+                      <Wand2 className="w-4 h-4" />
+                      Agente 1 — Extrator Curricular MSEP (Opcional)
+                    </div>
                   </div>
+                  <textarea
+                    rows={4}
+                    value={rawPlanText}
+                    onChange={(e) => setRawPlanText(e.target.value)}
+                    placeholder="Cole aqui o texto bruto do Plano de Curso, Plano de Ensino ou ementa da UC para preencher automaticamente todos os campos abaixo..."
+                    className="w-full rounded-xl border border-blue-200 bg-white p-3 text-sm focus:ring-2 focus:ring-[#004B87] outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleExtractWithAI}
+                    disabled={extracting}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#004B87] hover:bg-[#003366] text-white text-xs font-semibold disabled:opacity-60 cursor-pointer"
+                  >
+                    {extracting ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-4 h-4" />
+                    )}
+                    {extracting
+                      ? 'Extraindo capacidades com Gemini...'
+                      : 'Extrair Campos com IA'}
+                  </button>
                 </div>
-                <textarea
-                  rows={4}
-                  value={rawPlanText}
-                  onChange={(e) => setRawPlanText(e.target.value)}
-                  placeholder="Cole aqui o texto bruto do Plano de Curso, Plano de Ensino ou ementa da UC para preencher automaticamente todos os campos abaixo..."
-                  className="w-full rounded-xl border border-blue-200 bg-white p-3 text-sm focus:ring-2 focus:ring-[#004B87] outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={handleExtractWithAI}
-                  disabled={extracting}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#004B87] hover:bg-[#003366] text-white text-xs font-semibold disabled:opacity-60 cursor-pointer"
-                >
-                  {extracting ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <Sparkles className="w-4 h-4" />
-                  )}
-                  {extracting
-                    ? 'Extraindo capacidades com Gemini...'
-                    : 'Extrair Campos com IA'}
-                </button>
-              </div>
+              )}
 
               {formError && (
                 <div className="bg-red-50 border border-red-200 text-red-700 text-sm px-4 py-3 rounded-xl">
@@ -460,7 +535,7 @@ export function CurricularUnitsPage() {
                 <div className="flex justify-end gap-3 pt-4 border-t border-slate-100">
                   <button
                     type="button"
-                    onClick={() => setShowCreateModal(false)}
+                    onClick={closeUnitModal}
                     className="px-4 py-2.5 rounded-xl border border-slate-300 text-sm font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
                   >
                     Cancelar
@@ -470,7 +545,11 @@ export function CurricularUnitsPage() {
                     disabled={saving}
                     className="px-5 py-2.5 rounded-xl bg-[#004B87] hover:bg-[#003366] text-white text-sm font-semibold disabled:opacity-60 cursor-pointer"
                   >
-                    {saving ? 'Salvando...' : 'Salvar Unidade Curricular'}
+                    {saving
+                      ? 'Salvando...'
+                      : editingUnit
+                        ? 'Salvar Alterações'
+                        : 'Salvar Unidade Curricular'}
                   </button>
                 </div>
               </form>

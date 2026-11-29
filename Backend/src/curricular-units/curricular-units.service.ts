@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, ConflictException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateCurricularUnitDto } from './dto/create-curricular-unit.dto';
 import { UpdateCurricularUnitDto } from './dto/update-curricular-unit.dto';
@@ -81,8 +81,36 @@ export class CurricularUnitsService {
     });
   }
 
-  async remove(id: string) {
-    await this.findOne(id);
-    return this.prisma.curricularUnit.delete({ where: { id } });
+  async remove(id: string, force = false) {
+    const unit = await this.prisma.curricularUnit.findUnique({
+      where: { id },
+    });
+
+    if (!unit) {
+      throw new NotFoundException('Unidade Curricular não encontrada.');
+    }
+
+    const [saCount, batchItemCount] = await Promise.all([
+      this.prisma.learningSituation.count({ where: { unitId: id } }),
+      this.prisma.batchItem.count({ where: { unitId: id } }),
+    ]);
+
+    if ((saCount > 0 || batchItemCount > 0) && !force) {
+      throw new ConflictException(
+        `Esta Unidade Curricular possui ${saCount} Situação(ões) de Aprendizagem e ${batchItemCount} item(ns) de lote vinculados.`,
+      );
+    }
+
+    if (force) {
+      await this.prisma.$transaction([
+        this.prisma.batchItem.deleteMany({ where: { unitId: id } }),
+        this.prisma.learningSituation.deleteMany({ where: { unitId: id } }),
+        this.prisma.curricularUnit.delete({ where: { id } }),
+      ]);
+      return { deleted: true, forced: true };
+    }
+
+    await this.prisma.curricularUnit.delete({ where: { id } });
+    return { deleted: true, forced: false };
   }
 }
