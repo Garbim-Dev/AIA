@@ -7,6 +7,7 @@ import { AiAgentsModule } from './ai-agents/ai-agents.module';
 import { LearningSituationsModule } from './learning-situations/learning-situations.module';
 import { DocxExportModule } from './docx-export/docx-export.module';
 import { BatchesModule } from './batches/batches.module';
+import { UsersModule } from './users/users.module';
 
 @Module({
   imports: [
@@ -18,6 +19,7 @@ import { BatchesModule } from './batches/batches.module';
     LearningSituationsModule,
     DocxExportModule,
     BatchesModule,
+    UsersModule,
   ],
 })
 export class AppModule {}

@@ -2,6 +2,8 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import type { ReactNode } from 'react';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { Layout } from './components/Layout';
+import { AccountPage } from './pages/AccountPage';
+import { UsersPage } from './pages/UsersPage';
 import { LoginPage } from './pages/LoginPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { CurricularUnitsPage } from './pages/CurricularUnitsPage';
@@ -36,6 +38,8 @@ export default function App() {
               </PrivateRoute>
             }
           />
+          <Route path="/usuarios" element={<UsersPage />} />
+          <Route path="/conta" element={<AccountPage />} />
           <Route
             path="/unidades"
             element={

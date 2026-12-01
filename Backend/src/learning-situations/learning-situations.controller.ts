@@ -7,18 +7,25 @@ import {
   Patch,
   Post,
   Query,
+  UploadedFile,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { Role, SaStatus } from '@prisma/client';
 import { LearningSituationsService } from './learning-situations.service';
 import { ExtractUnitDto } from './dto/extract-unit.dto';
+import { ExtractCoursePlanUnitDto } from './dto/course-plan-import.dto';
 import { GenerateSaDto } from './dto/generate-sa.dto';
 import { UpdateSaDto } from './dto/update-sa.dto';
 import { ReviewSaDto } from './dto/review-sa.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
-import { AuthUser, CurrentUser } from '../auth/decorators/current-user.decorator';
+import {
+  AuthUser,
+  CurrentUser,
+} from '../auth/decorators/current-user.decorator';
 
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Controller('learning-situations')
@@ -29,6 +36,43 @@ export class LearningSituationsController {
   @Post('extract-unit')
   extractUnit(@Body() dto: ExtractUnitDto) {
     return this.service.extractUnitFromText(dto.rawPlanText);
+  }
+
+  // Agente 1: Extrai dados estruturados de um arquivo individual (.pdf, .docx, .txt)
+  @Post('extract-unit-file')
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: 10 * 1024 * 1024 }, // Máximo 10 MB
+    }),
+  )
+  extractUnitFromFile(
+    @UploadedFile() file: Express.Multer.File,
+    @Body('unitHint') unitHint?: string,
+  ) {
+    return this.service.extractUnitFromFile(file, unitHint);
+  }
+
+  // Agente 1B: Etapa 1 do Importador de Plano de Curso Completo (mapeia todas as UCs)
+  @Post('course-plan/analyze')
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: 20 * 1024 * 1024 }, // Máximo 20 MB para Planos de Curso completos
+    }),
+  )
+  analyzeCoursePlan(
+    @CurrentUser() user: AuthUser,
+    @UploadedFile() file: Express.Multer.File,
+  ) {
+    return this.service.analyzeCoursePlanFile(file, user.userId);
+  }
+
+  // Agente 1: Etapa 2 do Importador (extrai os dados completos de cada UC selecionada)
+  @Post('course-plan/extract-unit')
+  extractCoursePlanUnit(
+    @CurrentUser() user: AuthUser,
+    @Body() dto: ExtractCoursePlanUnitDto,
+  ) {
+    return this.service.extractUnitFromCoursePlanSession(dto, user.userId);
   }
 
   // Agente 2: Sugere como dividir a carga horária da UC entre as 4 estratégias

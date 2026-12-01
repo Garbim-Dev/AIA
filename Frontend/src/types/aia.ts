@@ -238,3 +238,34 @@ export const BATCH_STATUS_LABELS: Record<BatchStatus, string> = {
   CONCLUIDO_COM_ERROS: 'Concluído c/ Erros',
   ERRO: 'Erro',
 };
+
+export type UserRole = 'ADMIN' | 'COORDENADOR' | 'INSTRUTOR';
+
+export const ROLE_LABELS: Record<UserRole, string> = {
+  ADMIN: 'Administrador',
+  COORDENADOR: 'Coordenação Pedagógica',
+  INSTRUTOR: 'Instrutor Técnico',
+};
+
+export interface ManagedUser {
+  id: string;
+  name: string;
+  email: string;
+  role: UserRole;
+  active: boolean;
+  hasCustomGeminiKey: boolean;
+  maskedGeminiKey: string | null;
+  createdAt: string;
+  updatedAt: string;
+  _count?: {
+    learningSituations: number;
+    createdUnits: number;
+  };
+}
+
+export interface MyGeminiKeyStatus {
+  hasCustomKey: boolean;
+  maskedKey: string | null;
+  requireUserKey: boolean;
+  serverFallbackAvailable: boolean;
+}

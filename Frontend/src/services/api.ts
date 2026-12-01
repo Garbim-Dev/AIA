@@ -1,7 +1,14 @@
 import axios from 'axios';
 
+const envApiUrl = import.meta.env.VITE_API_URL?.trim();
+
+export const API_BASE_URL = envApiUrl
+  ? envApiUrl.replace(/\/+$/, '')
+  : '/api';
+
 export const api = axios.create({
-  baseURL: import.meta.env.VITE_API_URL || '/api',
+  baseURL: API_BASE_URL,
+  timeout: 180000, // 3 minutos para pipelines multiagente e leitura de PDFs grandes
 });
 
 api.interceptors.request.use((config) => {
@@ -38,9 +45,12 @@ export async function downloadFileFromApi(
 
   let filename = fallbackFilename;
   if (disposition) {
-    const match = disposition.match(/filename="?([^"]+)"?/i);
-    if (match?.[1]) {
-      filename = match[1];
+    const utf8Match = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+    const asciiMatch = disposition.match(/filename="?([^";]+)"?/i);
+    if (utf8Match?.[1]) {
+      filename = decodeURIComponent(utf8Match[1]);
+    } else if (asciiMatch?.[1]) {
+      filename = asciiMatch[1];
     }
   }
 

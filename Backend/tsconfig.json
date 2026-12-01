@@ -2,7 +2,7 @@
   "compilerOptions": {
     "module": "commonjs",
     "moduleResolution": "node",
-    "types": ["node"],
+    "types": ["node", "multer"],
     "ignoreDeprecations": "6.0",
     "strictPropertyInitialization": false,
     "declaration": true,

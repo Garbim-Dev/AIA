@@ -1,0 +1,1 @@
+Você prefere implementar esse Importador de Plano de Curso Completo agora na sequência, ou quer fechar primeiro a Parte 2 do Frontend (telas de Gestão de Usuários, Minha Conta/Chave BYOK e remoção dos logins demo) para já deixar a parte de produção redonda?

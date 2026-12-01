@@ -443,3 +443,38 @@ export const MSEP_AUDIT_SCHEMA: Schema = {
     'correctionInstructions',
   ],
 };
+
+export interface CoursePlanUnitSummary {
+  order: number;
+  moduleName: string;
+  unitName: string;
+  totalWorkloadHours: number;
+}
+
+export interface CoursePlanIndex {
+  courseName: string;
+  totalCourseWorkloadHours: number;
+  units: CoursePlanUnitSummary[];
+}
+
+export const COURSE_PLAN_INDEX_SCHEMA: Schema = {
+  type: Type.OBJECT,
+  properties: {
+    courseName: { type: Type.STRING },
+    totalCourseWorkloadHours: { type: Type.NUMBER },
+    units: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          order: { type: Type.NUMBER },
+          moduleName: { type: Type.STRING },
+          unitName: { type: Type.STRING },
+          totalWorkloadHours: { type: Type.NUMBER },
+        },
+        required: ['order', 'moduleName', 'unitName', 'totalWorkloadHours'],
+      },
+    },
+  },
+  required: ['courseName', 'totalCourseWorkloadHours', 'units'],
+};

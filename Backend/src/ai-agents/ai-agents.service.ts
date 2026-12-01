@@ -18,7 +18,10 @@ import {
   MsepAuditReport,
   STRATEGY_ROUTING_SCHEMA,
   StrategyRoutingPlan,
+  COURSE_PLAN_INDEX_SCHEMA,
+  CoursePlanIndex,
 } from './schemas/learning-situation.schema';
+import { UsersService } from '../users/users.service';
 
 export interface GenerateSaPipelineInput {
   courseName: string;
@@ -39,6 +42,7 @@ export interface GenerateSaPipelineInput {
   caseScenarioContext?: string;
   evidenceType?: string;
   dilemmaComplexity?: string;
+  userId?: string;
 }
 
 @Injectable()
@@ -48,7 +52,10 @@ export class AiAgentsService {
   private readonly modelChain: string[];
   private readonly modelCooldownUntil = new Map<string, number>();
 
-  constructor(private config: ConfigService) {
+  constructor(
+    private config: ConfigService,
+    private usersService: UsersService,
+  ) {
     const apiKey = this.config.get<string>('GEMINI_API_KEY');
     const primaryModel =
       this.config.get<string>('GEMINI_MODEL') || 'gemini-2.5-flash';
@@ -67,13 +74,37 @@ export class AiAgentsService {
         : null;
   }
 
-  private getClient(): GoogleGenAI {
-    if (!this.ai) {
+  private async getClient(
+    userId?: string,
+  ): Promise<{ client: GoogleGenAI; keyScope: string; sourceLabel: string }> {
+    const userKey = await this.usersService.getDecryptedGeminiKeyForUser(userId);
+    if (userKey) {
+      return {
+        client: new GoogleGenAI({ apiKey: userKey }),
+        keyScope: `user:${userId}`,
+        sourceLabel: 'chave pessoal',
+      };
+    }
+
+    const requireUserKey =
+      this.config.get<string>('REQUIRE_USER_GEMINI_KEY') === 'true';
+    if (requireUserKey) {
       throw new InternalServerErrorException(
-        'GEMINI_API_KEY não configurada no arquivo .env do Backend.',
+        'Configure sua chave pessoal da API Gemini em "Minha Conta / Chave IA" para gerar conteúdos.',
       );
     }
-    return this.ai;
+
+    if (!this.ai) {
+      throw new InternalServerErrorException(
+        'Nenhuma chave Gemini configurada no servidor ou no seu perfil.',
+      );
+    }
+
+    return {
+      client: this.ai,
+      keyScope: 'server',
+      sourceLabel: 'chave servidor',
+    };
   }
 
   private sleep(ms: number): Promise<void> {
@@ -111,7 +142,9 @@ export class AiAgentsService {
       timer = setTimeout(
         () =>
           reject(
-            new Error(`TIMEOUT: modelo "${model}" não respondeu em ${ms / 1000}s`),
+            new Error(
+              `TIMEOUT: modelo "${model}" não respondeu em ${ms / 1000}s`,
+            ),
           ),
         ms,
       );
@@ -123,7 +156,7 @@ export class AiAgentsService {
 
   /**
    * Executa generateContent com timeout de 60s, cooldown automático de 3min
-   * para modelos sobrecarregados e troca imediata para o próximo fallback.
+   * isolado por chave (BYOK ou servidor) e troca imediata para o próximo fallback.
    */
   private async callModelWithRetry<T>(params: {
     agentLabel: string;
@@ -131,13 +164,18 @@ export class AiAgentsService {
     systemInstruction: string;
     responseSchema: Schema;
     temperature: number;
+    userId?: string;
   }): Promise<T> {
-    const client = this.getClient();
+    const { client, keyScope, sourceLabel } = await this.getClient(
+      params.userId,
+    );
     const now = Date.now();
     let lastError: any;
 
+    const cooldownKey = (model: string) => `${keyScope}:${model}`;
+
     const healthyModels = this.modelChain.filter(
-      (m) => (this.modelCooldownUntil.get(m) ?? 0) <= now,
+      (m) => (this.modelCooldownUntil.get(cooldownKey(m)) ?? 0) <= now,
     );
     const orderedModels =
       healthyModels.length > 0
@@ -173,7 +211,7 @@ export class AiAgentsService {
 
         const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1);
         this.logger.log(
-          `[${params.agentLabel}] OK via "${model}" em ${elapsed}s`,
+          `[${params.agentLabel}] OK via "${model}" (${sourceLabel}) em ${elapsed}s`,
         );
         return JSON.parse(response.text) as T;
       } catch (error: any) {
@@ -183,15 +221,21 @@ export class AiAgentsService {
           this.logger.warn(
             `[${params.agentLabel}] Modelo "${model}" indisponível (404). Pulando...`,
           );
-          this.modelCooldownUntil.set(model, Date.now() + 60 * 60 * 1000);
+          this.modelCooldownUntil.set(
+            cooldownKey(model),
+            Date.now() + 60 * 60 * 1000,
+          );
           continue;
         }
 
         if (this.isTransientError(error)) {
           this.logger.warn(
-            `[${params.agentLabel}] Modelo "${model}" sobrecarregado ou lento (${error?.message?.slice(0, 80)}). Cooldown de 3min e trocando de modelo...`,
+            `[${params.agentLabel}] Modelo "${model}" (${sourceLabel}) sobrecarregado ou lento (${error?.message?.slice(0, 80)}). Cooldown de 3min e trocando de modelo...`,
           );
-          this.modelCooldownUntil.set(model, Date.now() + 3 * 60 * 1000);
+          this.modelCooldownUntil.set(
+            cooldownKey(model),
+            Date.now() + 3 * 60 * 1000,
+          );
           await this.sleep(1000);
           continue;
         }
@@ -210,6 +254,7 @@ export class AiAgentsService {
   // =========================================================
   async extractCurricularUnit(
     rawPlanText: string,
+    userId?: string,
   ): Promise<ExtractedCurricularUnit> {
     return this.callModelWithRetry<ExtractedCurricularUnit>({
       agentLabel: 'Agente 1 - Extrator',
@@ -217,6 +262,24 @@ export class AiAgentsService {
       systemInstruction: `${MSEP_KNOWLEDGE_BASE}\n\nVocê é o Agente 1 (Extrator Curricular). Extraia fielmente Curso, Módulo, Unidade Curricular, Carga Horária total, Objetivo Geral, Capacidades Básicas, Capacidades Técnicas, Capacidades Socioemocionais e Conhecimentos. Se algum campo não estiver explícito no texto, infira tecnicamente mantendo rigor MSEP (Verbo no infinitivo + Objeto Direto + Contexto).`,
       responseSchema: EXTRACTED_UNIT_SCHEMA,
       temperature: 0.2,
+      userId,
+    });
+  }
+
+  // =========================================================
+  // AGENTE 1B: MAPEADOR DE MATRIZ DE PLANO DE CURSO COMPLETO
+  // =========================================================
+  async extractCoursePlanIndex(
+    rawPlanText: string,
+    userId?: string,
+  ): Promise<CoursePlanIndex> {
+    return this.callModelWithRetry<CoursePlanIndex>({
+      agentLabel: 'Agente 1B - Índice Plano de Curso',
+      contents: `Analise o Plano de Curso do SENAI abaixo e liste TODAS as Unidades Curriculares (UCs) da matriz curricular, na ordem em que aparecem, com o nome do Curso, nome do Módulo e carga horária de cada UC.\n\nREGRAS:\n- Não omita nenhuma Unidade Curricular.\n- Não inclua linhas de "Subtotal", "Total Geral", "Carga Horária Total" ou "Estágio" como se fossem UCs (a menos que haja UC específica com ementa).\n- Preserve exatamente os nomes oficiais das UCs presentes no documento.\n\nDOCUMENTO:\n${rawPlanText}`,
+      systemInstruction: `${MSEP_KNOWLEDGE_BASE}\n\nVocê é o Agente 1B (Analista de Matriz Curricular SENAI). Seu único papel agora é mapear o índice completo do Plano de Curso (Curso, Módulos, UCs e Cargas Horárias) com máxima fidelidade.`,
+      responseSchema: COURSE_PLAN_INDEX_SCHEMA,
+      temperature: 0.1,
+      userId,
     });
   }
 
@@ -228,7 +291,10 @@ export class AiAgentsService {
       GenerateSaPipelineInput,
       'strategy' | 'workloadHours' | 'modality'
     >,
+    userId?: string,
   ): Promise<StrategyRoutingPlan> {
+    const { userId: unitUserId, ...unitPayload } = unit;
+
     const prompt = `
 Com base na Unidade Curricular abaixo, proponha a distribuição ideal de Situações de Aprendizagem cuja soma de carga horária totalize exatamente ${unit.unitTotalWorkloadHours} horas.
 Regra obrigatória:
@@ -236,7 +302,7 @@ Regra obrigatória:
 - Use PROJETO_INTEGRADOR e PESQUISA_APLICADA apenas quando houver carga horária robusta o suficiente (médio/longo prazo, entregas espaçadas).
 
 UNIDADE CURRICULAR:
-${JSON.stringify(unit, null, 2)}
+${JSON.stringify(unitPayload, null, 2)}
 `;
 
     return this.callModelWithRetry<StrategyRoutingPlan>({
@@ -245,6 +311,7 @@ ${JSON.stringify(unit, null, 2)}
       systemInstruction: `${MSEP_KNOWLEDGE_BASE}\n\nVocê é o Agente 2 (Roteador Pedagógico MSEP). Distribua as capacidades de forma lógica, progressiva e coerente com a carga horária.`,
       responseSchema: STRATEGY_ROUTING_SCHEMA,
       temperature: 0.3,
+      userId: userId ?? unitUserId,
     });
   }
 
@@ -314,6 +381,7 @@ ${correctionBlock}
       systemInstruction: `${MSEP_KNOWLEDGE_BASE}\n\nVocê é o Agente 3 (Especialista em Design Educacional MSEP). Responda exclusivamente em português do Brasil seguindo rigorosamente o JSON Schema.`,
       responseSchema: GENERATED_SA_SCHEMA,
       temperature: 0.45,
+      userId: input.userId,
     });
   }
 
@@ -341,6 +409,7 @@ ${correctionBlock}
     evidenceType?: string;
     dilemmaComplexity?: string;
     customInstructions?: string;
+    userId?: string;
   }): Promise<CaseStudyDossier> {
     const systemInstruction = `
 Você é o Agente 3B — Especialista em Elaboração de Estudos de Caso na Metodologia SENAI de Educação Profissional (MSEP).
@@ -387,6 +456,7 @@ Escreva em português técnico formal do Brasil, alinhado à indústria real.`.t
       systemInstruction,
       responseSchema: CASE_STUDY_DOSSIER_SCHEMA,
       temperature: 0.45,
+      userId: params.userId,
     });
   }
 
@@ -431,6 +501,7 @@ VERIFIQUE:
       systemInstruction: `${MSEP_KNOWLEDGE_BASE}\n\nVocê é o Agente 4 (Auditor de Qualidade Pedagógica MSEP). Seja técnico, objetivo e criterioso.`,
       responseSchema: MSEP_AUDIT_SCHEMA,
       temperature: 0.1,
+      userId: input.userId,
     });
 
     report.workloadMatches = lessonHoursSum === input.workloadHours;
@@ -502,6 +573,7 @@ VERIFIQUE:
           evidenceType: input.evidenceType,
           dilemmaComplexity: input.dilemmaComplexity,
           customInstructions: input.customInstructions,
+          userId: input.userId,
         });
         this.logger.log(
           `[3B] Dossiê gerado -> Código: ${generated.caseStudyDossier.studentBooklet.caseCode}`,

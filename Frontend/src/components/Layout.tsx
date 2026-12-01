@@ -3,26 +3,35 @@ import { NavLink, useNavigate } from 'react-router-dom';
 import {
   BookOpen,
   FileText,
+  KeyRound,
   Layers,
   LayoutDashboard,
   LogOut,
   Menu,
   Sparkles,
+  Users,
   X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
-
-const navItems = [
-  { to: '/', label: 'Painel Geral', icon: LayoutDashboard },
-  { to: '/unidades', label: 'Unidades Curriculares', icon: BookOpen },
-  { to: '/situacoes', label: 'Situações de Aprendizagem', icon: FileText },
-  { to: '/lotes', label: 'Lotes em Fila', icon: Layers },
-];
 
 export function Layout({ children }: { children: ReactNode }) {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
+
+  const isCoordinator =
+    user?.role === 'ADMIN' || user?.role === 'COORDENADOR';
+
+  const navItems = [
+    { to: '/', label: 'Painel Geral', icon: LayoutDashboard },
+    { to: '/unidades', label: 'Unidades Curriculares', icon: BookOpen },
+    { to: '/situacoes', label: 'Situações de Aprendizagem', icon: FileText },
+    { to: '/lotes', label: 'Lotes em Fila', icon: Layers },
+    ...(isCoordinator
+      ? [{ to: '/usuarios', label: 'Gestão de Usuários', icon: Users }]
+      : []),
+    { to: '/conta', label: 'Minha Conta / Chave IA', icon: KeyRound },
+  ];
 
   function handleLogout() {
     logout();
@@ -32,7 +41,7 @@ export function Layout({ children }: { children: ReactNode }) {
   return (
     <div className="min-h-screen flex bg-slate-50">
       {/* Sidebar Desktop */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-68 bg-[#003366] text-white shrink-0">
+      <aside className="hidden lg:flex lg:flex-col lg:w-68 lg:sticky lg:top-0 lg:h-screen bg-[#003366] text-white shrink-0">
         <div className="p-6 border-b border-white/10 flex items-center gap-3">
           <div className="w-10 h-10 rounded-xl bg-[#0070C0] flex items-center justify-center shadow-inner">
             <img
@@ -51,7 +60,7 @@ export function Layout({ children }: { children: ReactNode }) {
           </div>
         </div>
 
-        <nav className="flex-1 p-4 space-y-1.5">
+        <nav className="flex-1 overflow-y-auto p-4 space-y-1.5">
           {navItems.map(({ to, label, icon: Icon }) => (
             <NavLink
               key={to}

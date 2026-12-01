@@ -19,11 +19,17 @@ export class AuthService {
 
   async login(dto: LoginDto) {
     const user = await this.prisma.user.findUnique({
-      where: { email: dto.email },
+      where: { email: dto.email.trim().toLowerCase() },
     });
 
-    if (!user || !user.active) {
-      throw new UnauthorizedException('Credenciais inválidas ou usuário inativo.');
+    if (!user) {
+      throw new UnauthorizedException('Credenciais inválidas.');
+    }
+
+    if (!user.active) {
+      throw new UnauthorizedException(
+        'Sua conta está desativada. Procure a Coordenação ou o Administrador.',
+      );
     }
 
     const validPassword = await bcrypt.compare(dto.password, user.passwordHash);
